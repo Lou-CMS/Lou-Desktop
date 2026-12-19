@@ -6,7 +6,7 @@ web host. No PHP hosting, no install of PHP: the app ships its own.
 **Status: phase 4 (publishing).** It opens a `.lou` file in its own window with Lou's admin, saves it back, and exports a
 static zip. The working copy runs in Lou core's desktop profile (`'profile' => 'desktop'` in its `.env.php`): builds
 have no PHP, the admin has no login screen and leaves out what needs a server, and the export is Lou's own static
-export. Lou updates come from Lou's signed releases. Secrets go to the OS keychain. Publishing works to a folder, a zip, FTP/FTPS, SFTP and GitHub Pages; more targets and app signing come next.
+export. Lou updates come from Lou's signed releases. Secrets go to the OS keychain. Publishing works to a folder, a zip, FTP/FTPS, SFTP, GitHub Pages, GitLab Pages, Netlify and Cloudflare Pages; S3 and app signing come later.
 
 ## How it works
 
@@ -56,9 +56,23 @@ Tauri window (system webview)  ──http──▶  bundled static PHP, php -S 1
     remembers the server's host key fingerprint, and a changed one stops later publishes, like ssh does;
   - **GitHub Pages** through the REST API (no Git needed): one commit per publish on `gh-pages` (or another
     branch) with only the changed files, plus `.nojekyll` and a `CNAME` for the site address. Needs a
-    fine-grained token with Contents read and write.
+    fine-grained token with Contents read and write. If a publish stops before the commit, the next one sends
+    the same files again;
+  - **GitLab Pages** (gitlab.com or a GitLab of your own) through the REST API: the files go into `public/` on
+    the default branch (or another one), with a `.gitlab-ci.yml` that publishes that folder. Files already there
+    with the same contents (Git blob ids) are skipped. Big publishes are split into commits of up to 30 MB;
+    only the last one starts the Pages job. A `.gitlab-ci.yml` without Lou Desktop's first line is left alone.
+    Needs a project access token with the api scope and the Maintainer role;
+  - **Netlify** with file digest deploys (as the Netlify CLI does): every publish is a new deploy listing all
+    files with their SHA-1, and only the ones Netlify lacks are uploaded. Earlier deploys stay for rollback.
+    Needs a personal access token and an existing site;
+  - **Cloudflare Pages** with Direct Upload (as Wrangler does): files are hashed the way Cloudflare does it
+    (BLAKE3 of the base64 contents plus the extension, `php/src/Deploy/Blake3.php`), only missing ones are
+    uploaded in bundles, then a deployment is made from the full list. The project is created if missing.
+    Files up to 25 MB. Needs the account ID and an API token with Cloudflare Pages: Edit.
 
-  GitLab Pages, Netlify, Cloudflare Pages and S3 come next.
+  Netlify and Cloudflare compare files themselves (`WholeSite` transports): the engine hands them every file
+  and they name what to upload. S3 and R2 come later.
 - **Secrets** (deploy passwords, API tokens) never go into the site or its `.lou` file. They live in the OS
   keychain (Windows Credential Manager, macOS Keychain, Linux Secret Service). PHP can't reach the keychain
   itself, so the app runs a small broker on 127.0.0.1 (`src-tauri/src/secrets.rs`) and gives each site

@@ -59,6 +59,9 @@ final class Deployer
             'zip'    => ZipTransport::check((string) ($settings['path'] ?? '')),
             'ftp', 'sftp' => self::serverProblem($settings),
             'github' => GitHubPagesTransport::check((string) ($settings['repo'] ?? ''), (string) ($settings['branch'] ?? '')),
+            'gitlab' => GitLabPagesTransport::check((string) ($settings['url'] ?? ''), (string) ($settings['project'] ?? ''), (string) ($settings['branch'] ?? '')),
+            'netlify' => NetlifyTransport::check((string) ($settings['site'] ?? '')),
+            'cloudflare' => CloudflarePagesTransport::check((string) ($settings['account'] ?? ''), (string) ($settings['project'] ?? ''), (string) ($settings['branch'] ?? '')),
             default  => null,
         };
     }
@@ -80,8 +83,9 @@ final class Deployer
     /**
      * @param array<string, mixed> $target
      * @param ?Targets $targets where the transport may write back what it learns (an SFTP host key)
+     * @param ?\Closure(float): void $sleep for tests: the pause between tries and status checks
      */
-    public static function transport(array $target, Secrets $secrets, ?Targets $targets = null, string $siteHost = '', ?HttpClient $http = null): Transport
+    public static function transport(array $target, Secrets $secrets, ?Targets $targets = null, string $siteHost = '', ?HttpClient $http = null, ?\Closure $sleep = null): Transport
     {
         $s = $target['settings'];
         $id = (string) $target['id'];
@@ -99,6 +103,11 @@ final class Deployer
                 }),
             'github' => new GitHubPagesTransport($http ?? new CurlHttpClient(60), (string) $s['repo'],
                 ($s['branch'] ?? '') !== '' ? (string) $s['branch'] : 'gh-pages', $secret('token'), $siteHost),
+            'gitlab' => new GitLabPagesTransport($http ?? new CurlHttpClient(120), (string) ($s['url'] ?? ''), (string) $s['project'],
+                (string) ($s['branch'] ?? ''), $secret('token'), $sleep),
+            'netlify' => new NetlifyTransport($http ?? new CurlHttpClient(120), (string) $s['site'], $secret('token'), $sleep),
+            'cloudflare' => new CloudflarePagesTransport($http ?? new CurlHttpClient(120), (string) $s['account'], (string) $s['project'],
+                (string) ($s['branch'] ?? ''), $secret('token'), $sleep),
             default  => throw new DeployException('Unknown kind of target.'),
         };
     }
@@ -131,22 +140,29 @@ final class Deployer
             }
 
             $transport = ($this->make)($target);
+            $whole = $transport instanceof WholeSite;
             $last = $targets->manifest($id)['files'] ?? [];
             $last = is_array($last) ? array_filter($last, 'is_string') : [];
             $send = $transport->full() ? array_keys($files) : array_keys(array_filter($files, static fn (string $h, string $rel): bool => ($last[$rel] ?? null) !== $h, ARRAY_FILTER_USE_BOTH));
-            $remove = $transport->full() ? [] : array_values(array_diff(array_keys($last), array_keys($files)));
-            usort($send, static fn (string $a, string $b): int => [self::isPage($a), $a] <=> [self::isPage($b), $b]);
+            $remove = $transport->full() || $whole ? [] : array_values(array_diff(array_keys($last), array_keys($files)));
 
             $done = $transport->full() ? [] : $last;   // what the target holds, as far as we know
-            $total = count($send) + count($remove);
             $n = 0;
             $bytes = 0;
-            $status->write($base + ['state' => 'running', 'step' => 'send', 'done' => 0, 'total' => $total]);
+            $status->write($base + ['state' => 'running', 'step' => 'send', 'done' => 0, 'total' => count($send) + count($remove)]);
             try {
                 $transport->open();
+                if ($whole) {
+                    // the host compares for us: it names what it lacks, and a deploy holds exactly $files
+                    $send = $transport->plan($files, $tmp);
+                }
+                usort($send, static fn (string $a, string $b): int => [self::isPage($a), $a] <=> [self::isPage($b), $b]);
+                $total = count($send) + count($remove);
                 foreach ($send as $rel) {
                     $transport->put($rel, "$tmp/$rel");
-                    $done[$rel] = $files[$rel];
+                    if (!$whole) {
+                        $done[$rel] = $files[$rel];
+                    }
                     $bytes += (int) filesize("$tmp/$rel");
                     $this->progress($status, $base, ++$n, $total, $rel);
                 }
@@ -159,11 +175,15 @@ final class Deployer
             } catch (\Throwable $e) {
                 $transport->abort();
                 if (!$transport->full()) {
-                    $targets->saveManifest($id, $done, false);
+                    // what arrived is known file by file, except where nothing lands before the commit at the end
+                    $targets->saveManifest($id, $transport instanceof CommitsAtClose ? $last : $done, false);
                 }
                 throw $e;
             }
             $targets->saveManifest($id, $files, true);
+            if ($whole) {
+                $remove = array_values(array_diff(array_keys($last), array_keys($files)));   // gone with the new deploy
+            }
             $result = $base + ['files' => count($files), 'sent' => count($send), 'removed' => count($remove),
                 'unchanged' => count($files) - count($send), 'bytes' => $bytes, 'pages' => (int) $built['pages'],
                 'ms' => intdiv(hrtime(true) - $t0, 1_000_000), 'warnings' => array_values($built['warnings'])];

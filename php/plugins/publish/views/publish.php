@@ -39,7 +39,7 @@ $running = ($status['state'] ?? '') === 'running';
   <tbody>
   <?php foreach ($targets as $tg): ?>
     <tr>
-      <td><strong><?= $e($tg['name']) ?></strong><br><span class="muted"><?= $t($tg['kind']) ?><?php $where = isset($tg['settings']['path']) ? (string) $tg['settings']['path'] : (isset($tg['settings']['host']) ? $tg['settings']['host'] . '/' . ltrim((string) ($tg['settings']['folder'] ?? ''), '/') : ''); ?><?php if ($where !== ''): ?>: <code><?= $e($where) ?></code><?php endif ?></span></td>
+      <td><strong><?= $e($tg['name']) ?></strong><br><span class="muted"><?= $t($tg['kind']) ?><?php $where = \LouDesktop\Deploy\Targets::where($tg); ?><?php if ($where !== ''): ?>: <code><?= $e($where) ?></code><?php endif ?></span></td>
       <td><?php if ($tg['manifest'] === null): ?><span class="muted"><?= $t('Never') ?></span><?php else: ?><?= $time((string) $tg['manifest']['at']) ?><?php if (empty($tg['manifest']['complete'])): ?> <span class="badge badge-warn"><?= $t('unfinished') ?></span><?php endif ?><?php endif ?></td>
       <td>
         <form method="post" action="<?= $self ?>?r=publish-run" class="inline">
