@@ -12,9 +12,14 @@ declare(strict_types=1);
  *   php desktop.php export <working copy> <out.zip>   build and write a static zip
  *   php desktop.php new <site.lou>                    a new site from Lou's starter
  *   php desktop.php info <working copy>               name and admin path
+ *   php desktop.php core                              the Lou in use (bundled or updated) and its version
+ *   php desktop.php core-check                        is there a newer Lou of the same line (GitHub)?
+ *   php desktop.php core-update                       download, verify and switch to it (see CoreUpdates)
  *   php desktop.php check                             PHP version and extensions (for the CI smoke test)
  */
 
+use Lou\Http\CurlHttpClient;
+use LouDesktop\CoreUpdates;
 use LouDesktop\Export;
 use LouDesktop\SiteFile;
 use LouDesktop\WorkingCopy;
@@ -63,18 +68,32 @@ try {
         case 'export':
             out(['ok' => true] + Export::zip(new WorkingCopy($arg(1)), $arg(2)));
         case 'new':
-            SiteFile::create(LOU_DESKTOP_CORE . '/site', $arg(1));
+            // a release zip has the example site in starters/example, a checkout in site/
+            SiteFile::create(is_dir(LOU_DESKTOP_CORE . '/starters/example') ? LOU_DESKTOP_CORE . '/starters/example' : LOU_DESKTOP_CORE . '/site', $arg(1));
             out(['ok' => true, 'file' => $arg(1)]);
         case 'info':
             $c = new WorkingCopy($arg(1));
             out(['ok' => true, 'name' => $c->name(), 'admin' => $c->app()->adminPath()]);
+        case 'core':
+        case 'core-check':
+        case 'core-update':
+            $dir = (string) getenv('LOU_DESKTOP_UPDATES');
+            if ($dir === '') {
+                throw new \LouDesktop\DesktopException('LOU_DESKTOP_UPDATES is not set.');
+            }
+            $updates = new CoreUpdates(LOU_DESKTOP_BUNDLED, $dir, new CurlHttpClient(60, true));
+            out(['ok' => true] + match ($args[0]) {
+                'core'        => $updates->active(),
+                'core-check'  => $updates->check(),
+                'core-update' => $updates->update(),
+            });
         case 'check':
             $want = ['pdo_sqlite', 'gd', 'curl', 'mbstring', 'zip', 'dom', 'openssl', 'sodium', 'ftp', 'exif', 'iconv', 'fileinfo'];
             $missing = array_values(array_filter($want, static fn (string $e): bool => !extension_loaded($e)));
             out(['ok' => $missing === [] && function_exists('imagewebp'), 'php' => PHP_VERSION, 'os' => PHP_OS_FAMILY,
                 'missing' => $missing, 'webp' => function_exists('imagewebp'), 'extensions' => get_loaded_extensions()]);
         default:
-            out(['ok' => false, 'error' => 'Usage: php desktop.php open|import|save|export|new|info|check …']);
+            out(['ok' => false, 'error' => 'Usage: php desktop.php open|import|save|export|new|info|core|core-check|core-update|check …']);
     }
 } catch (\Throwable $e) {
     out(['ok' => false, 'error' => $e->getMessage()]);

@@ -18,6 +18,8 @@ pub struct Php {
     pub binary: PathBuf,
     pub scripts: PathBuf,
     pub core: PathBuf,
+    /// where newer signed Lou releases are downloaded to (php/src/CoreUpdates.php); empty: bundled Lou only
+    pub updates: PathBuf,
 }
 
 impl Php {
@@ -30,7 +32,7 @@ impl Php {
         if !binary.is_file() {
             return Err(format!("The bundled PHP is missing ({}).", binary.display()));
         }
-        Ok(Php { binary, scripts: resource_dir.join("php-scripts"), core: resource_dir.join("lou") })
+        Ok(Php { binary, scripts: resource_dir.join("php-scripts"), core: resource_dir.join("lou"), updates: PathBuf::new() })
     }
 
     fn command(&self) -> Command {
@@ -43,6 +45,9 @@ impl Php {
             .args(["-d", "post_max_size=260M", "-d", "display_errors=0", "-d", "log_errors=1", "-d", "opcache.enable_cli=1"])
             .env("LOU_DESKTOP_CORE", &self.core)
             .stdin(Stdio::null());
+        if !self.updates.as_os_str().is_empty() {
+            c.env("LOU_DESKTOP_UPDATES", &self.updates);
+        }
         #[cfg(windows)]
         c.creation_flags(CREATE_NO_WINDOW);
         c

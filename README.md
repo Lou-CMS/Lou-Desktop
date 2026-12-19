@@ -3,10 +3,10 @@
 Edit a [Lou](https://github.com/Lou-CMS/Lou) site on your own computer and export it as plain static files for any
 web host. No PHP hosting, no install of PHP: the app ships its own.
 
-**Status: phase 2.** It opens a `.lou` file in its own window with Lou's admin, saves it back, and exports a
+**Status: phase 3 (app basics).** It opens a `.lou` file in its own window with Lou's admin, saves it back, and exports a
 static zip. The working copy runs in Lou core's desktop profile (`'profile' => 'desktop'` in its `.env.php`): builds
 have no PHP, the admin has no login screen and leaves out what needs a server, and the export is Lou's own static
-export. Deploy targets, the keychain, updates and signing come in later phases.
+export. Lou updates come from Lou's signed releases. Deploy targets, the keychain and app signing come next.
 
 ## How it works
 
@@ -36,6 +36,12 @@ Tauri window (system webview)  ──http──▶  bundled static PHP, php -S 1
   in your browser.
 - **Export** (Ctrl/Cmd+E) builds the site into a temporary folder and zips it without Lou's endpoint folder and
   without any `.php` file.
+- **Lou updates without a new app.** "Check for updates" in the start window asks GitHub for a newer release of the
+  bundled Lou's own line (an app with Lou 0.12.0 takes 0.12.x fixes; 0.13 comes with an app update). The zip is
+  checked the way Lou checks its own updates (Ed25519 signature with Lou's release key, every file against
+  `release.json`) and unpacked into the app's data folder (`lou-core/<version>/`); `lou-core/current.json` names
+  it. The newer of the downloaded and the bundled Lou is used, so an app update with a newer Lou takes over by
+  itself. Sites opened afterwards get the plugins that came with that Lou and are rebuilt once.
 
 ## Repository
 

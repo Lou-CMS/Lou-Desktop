@@ -45,15 +45,16 @@ struct Sites {
 
 fn php(app: &AppHandle) -> Result<Php, String> {
     let res = app.path().resource_dir().map_err(|e| e.to_string())?;
+    let mut p = Php::locate(&res)?;
     // `cargo tauri dev`: resources aren't copied, use the repository's folders
     if !res.join("php-scripts").join("desktop.php").is_file() {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
-        let mut p = Php::locate(&res)?;
         p.scripts = repo.join("php");
         p.core = repo.join("lou");
-        return Ok(p);
     }
-    Php::locate(&res)
+    // a newer Lou of the same line, downloaded and verified by "Check for updates", wins over the bundled one
+    p.updates = data_dir(app).join("lou-core");
+    Ok(p)
 }
 
 fn data_dir(app: &AppHandle) -> PathBuf {
@@ -402,6 +403,37 @@ fn open_recent(app: AppHandle, path: String) -> Result<(), String> {
     Ok(())
 }
 
+// ---------------------------------------------------------------- Lou updates (php/src/CoreUpdates.php)
+
+/// Runs a `core*` PHP command off the main thread.
+async fn core_command(app: AppHandle, cmd: &'static str) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || php(&app)?.run(&[OsStr::new(cmd)]))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// The Lou in use: its version and whether it came with the app ("bundled") or was downloaded ("updated").
+#[tauri::command]
+async fn core_status(app: AppHandle) -> Result<Value, String> {
+    core_command(app, "core").await
+}
+
+/// Asks GitHub for a newer Lou of the same line (fixes); also names a newer line that needs an app update.
+#[tauri::command]
+async fn core_check(app: AppHandle) -> Result<Value, String> {
+    core_command(app, "core-check").await
+}
+
+/// Downloads, verifies (signature + every file) and switches to the newer Lou. Open sites keep running on the
+/// Lou they started with, so they are closed first; the next open rebuilds them with the new one.
+#[tauri::command]
+async fn core_update(app: AppHandle) -> Result<Value, String> {
+    if !app.state::<Sites>().open.lock().unwrap().is_empty() {
+        return Err("Close your open sites first, then update.".into());
+    }
+    core_command(app, "core-update").await
+}
+
 // ---------------------------------------------------------------- menu
 
 fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
@@ -531,7 +563,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(Sites::default())
-        .invoke_handler(tauri::generate_handler![recent_sites, open_dialog, new_dialog, open_recent])
+        .invoke_handler(tauri::generate_handler![recent_sites, open_dialog, new_dialog, open_recent, core_status, core_check, core_update])
         .setup(|app| {
             let handle = app.handle().clone();
             app.set_menu(menu(&handle)?)?;

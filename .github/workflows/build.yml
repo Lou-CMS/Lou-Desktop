@@ -104,6 +104,16 @@ jobs:
           php-build/out/php$EXE -n -v
           php-build/out/php$EXE -n php/desktop.php check
 
+      # Lou updates: the static PHP must reach GitHub over TLS (its own CA lookup on each OS). A GitHub rate limit
+      # answer is fine here; a connection or certificate failure is not.
+      - name: Check Lou updates reach GitHub
+        env:
+          LOU_DESKTOP_UPDATES: ${{ runner.temp }}/lou-core
+        run: |
+          out=$(php-build/out/php$EXE -n php/desktop.php core-check)
+          echo "$out"
+          if echo "$out" | grep -q '"ok":false' && echo "$out" | grep -q 'failed:'; then exit 1; fi
+
       - name: PHP tests and benchmark with the static PHP
         run: |
           php-build/out/php$EXE -n -d memory_limit=512M php/tests/run.php --json --bench=500 | tee php-tests.txt
