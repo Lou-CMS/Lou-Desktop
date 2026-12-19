@@ -198,9 +198,34 @@ try {
     $formsJson = json_decode((string) file_get_contents("$srcCore/plugins/forms/plugin.json"), true);
     $formsJson['version'] = '9.9.9';
     file_put_contents("$srcCore/plugins/forms/plugin.json", json_encode($formsJson, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
-    $zipFix = (new Release($srcCore, $keys['public']))->build("$tmp/rel-good", $fix, $keys['secret']);
+    // laid out and signed like Release::build() does (not called here: on Windows, Lou 0.12's Fs::files() gives
+    // backslash paths, which Release::extract() rightly refuses; real releases are built on Linux)
+    $buildRelease = static function (string $src, string $out, string $version, string $secret): string {
+        $files = [];
+        foreach (['src' => 'src', 'stubs' => 'stubs', 'vendor-bundled' => 'vendor-bundled', 'site' => 'starters/example', 'plugins' => 'starters/plugins'] as $from => $to) {
+            foreach (Files::listFiles("$src/$from") as $rel) {
+                $files["$to/$rel"] = (string) file_get_contents("$src/$from/$rel");
+            }
+        }
+        $files['lou'] = (string) file_get_contents("$src/lou");
+        $files['src/App.php'] = (string) preg_replace("/public const VERSION = '[^']*';/", "public const VERSION = '$version';", $files['src/App.php'], 1);
+        ksort($files);
+        $manifest = json_encode(['name' => 'lou', 'version' => $version, 'php' => Release::MIN_PHP, 'built' => gmdate('c'),
+            'files' => array_map(static fn (string $c): string => hash('sha256', $c), $files)], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n";
+        Files::ensureDir($out);
+        $zip = new ZipArchive();
+        $zip->open("$out/lou-$version.zip", ZipArchive::CREATE | ZipArchive::OVERWRITE);
+        foreach ($files as $rel => $contents) {
+            $zip->addFromString("lou/$rel", $contents);
+        }
+        $zip->addFromString('lou/release.json', $manifest);
+        $zip->addFromString('lou/release.sig', Release::sign($manifest, $secret) . "\n");
+        $zip->close();
+        return "$out/lou-$version.zip";
+    };
+    $zipFix = $buildRelease($srcCore, "$tmp/rel-good", $fix, $keys['secret']);
     $other = Release::keyPair();
-    $zipForged = (new Release($srcCore, $other['public']))->build("$tmp/rel-forged", $fix, $other['secret']);
+    $zipForged = $buildRelease($srcCore, "$tmp/rel-forged", $fix, $other['secret']);
     $base = 'https://github.com/' . CoreUpdates::REPO . '/releases';
     $releases = static fn (string $zipUrl): string => json_encode([
         ['tag_name' => "v$nextMinor", 'prerelease' => false, 'draft' => false, 'html_url' => "$base/tag/v$nextMinor",
