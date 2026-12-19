@@ -1,0 +1,12 @@
+{
+    "id": "publish",
+    "name": "Publish",
+    "version": "0.1.0",
+    "lou": ">=0.12.0 <1.0",
+    "summary": "Lou Desktop: publish the site to a folder, a zip file, a web server or a static host.",
+    "exposes": {
+        "public_endpoints": [],
+        "stores_visitor_data": false,
+        "outside_services": ["The places you publish to"]
+    }
+}

@@ -12,6 +12,7 @@ declare(strict_types=1);
  *   php desktop.php export <working copy> <out.zip>   build and write a static zip
  *   php desktop.php new <site.lou>                    a new site from Lou's starter
  *   php desktop.php info <working copy>               name and admin path
+ *   php desktop.php deploy <working copy> <target id> publish to a target (the Publish screen starts it)
  *   php desktop.php core                              the Lou in use (bundled or updated) and its version
  *   php desktop.php core-check                        is there a newer Lou of the same line (GitHub)?
  *   php desktop.php core-update                       download, verify and switch to it (see CoreUpdates)
@@ -20,6 +21,8 @@ declare(strict_types=1);
 
 use Lou\Http\CurlHttpClient;
 use LouDesktop\CoreUpdates;
+use LouDesktop\Deploy\Deployer;
+use LouDesktop\Secrets;
 use LouDesktop\Export;
 use LouDesktop\SiteFile;
 use LouDesktop\WorkingCopy;
@@ -71,6 +74,9 @@ try {
             // a release zip has the example site in starters/example, a checkout in site/
             SiteFile::create(is_dir(LOU_DESKTOP_CORE . '/starters/example') ? LOU_DESKTOP_CORE . '/starters/example' : LOU_DESKTOP_CORE . '/site', $arg(1));
             out(['ok' => true, 'file' => $arg(1)]);
+        case 'deploy':
+            $copy = new WorkingCopy($arg(1));
+            out(['ok' => true] + (new Deployer($copy, Secrets::forSite($copy->dir)))->run($arg(2)));
         case 'info':
             $c = new WorkingCopy($arg(1));
             out(['ok' => true, 'name' => $c->name(), 'admin' => $c->app()->adminPath()]);
@@ -93,7 +99,7 @@ try {
             out(['ok' => $missing === [] && function_exists('imagewebp'), 'php' => PHP_VERSION, 'os' => PHP_OS_FAMILY,
                 'missing' => $missing, 'webp' => function_exists('imagewebp'), 'extensions' => get_loaded_extensions()]);
         default:
-            out(['ok' => false, 'error' => 'Usage: php desktop.php open|import|save|export|new|info|core|core-check|core-update|check …']);
+            out(['ok' => false, 'error' => 'Usage: php desktop.php open|import|save|export|new|info|deploy|core|core-check|core-update|check …']);
     }
 } catch (\Throwable $e) {
     out(['ok' => false, 'error' => $e->getMessage()]);

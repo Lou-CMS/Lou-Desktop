@@ -1,0 +1,115 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LouLocal\Publish;
+
+use Lou\Http\Response;
+use Lou\Plugin\AdminContext;
+use LouDesktop\Deploy\DeployException;
+use LouDesktop\Deploy\Launcher;
+use LouDesktop\Deploy\Status;
+use LouDesktop\Deploy\Targets;
+use LouDesktop\Secrets;
+
+/** Publish: the targets of this site, publishing to one, and how it went. */
+final class AdminPages
+{
+    public function __construct(private readonly AdminContext $a)
+    {
+    }
+
+    public function rGetPublish(): Response
+    {
+        $work = $this->work();
+        $targets = new Targets($work);
+        $list = [];
+        foreach ($targets->all() as $id => $t) {
+            $list[] = $t + ['manifest' => $targets->manifest($id), 'kind' => Targets::TYPES[$t['type']]['label']];
+        }
+        $app = $this->a->app();
+        return $this->a->page($this->a->tr('Publish to the web'), 'publish', [
+            'targets' => $list, 'types' => Targets::TYPES, 'status' => (new Status($work))->read(),
+            'baseUrl' => (string) ($app->config['base_url'] ?? ''), 'baseUrlReal' => $app->baseUrlConfigured(),
+        ]);
+    }
+
+    public function rGetPublishTarget(): Response
+    {
+        $id = (string) ($this->a->req->query['id'] ?? '');
+        $target = $id !== '' ? (new Targets($this->work()))->get($id) : null;
+        $type = $target['type'] ?? (string) ($this->a->req->query['type'] ?? '');
+        if (!isset(Targets::TYPES[$type])) {
+            return $this->a->done('publish', $this->a->tr('Choose what to publish to.'));
+        }
+        $secretsSaved = [];
+        foreach (Targets::TYPES[$type]['settings'] as $field => $def) {
+            if ($def[1] === 'secret' && $target !== null) {
+                $secretsSaved[$field] = $this->secrets()->get("target.{$target['id']}.$field") !== null;
+            }
+        }
+        return $this->a->page($target ? $this->a->tr('Change {name}', ['name' => $target['name']]) : $this->a->tr('New target'), 'target', [
+            'target' => $target, 'type' => $type, 'def' => Targets::TYPES[$type], 'secretsSaved' => $secretsSaved,
+            'error' => null, 'input' => [],
+        ]);
+    }
+
+    public function rPostPublishTarget(): Response
+    {
+        $req = $this->a->req;
+        $id = (string) $req->input('id');
+        $type = (string) $req->input('type');
+        $input = [];
+        foreach (Targets::TYPES[$type]['settings'] ?? [] as $field => $def) {
+            $input[$field] = (string) $req->input("s_$field");
+        }
+        try {
+            (new Targets($this->work()))->save($id !== '' ? $id : null, $type, (string) $req->input('name'), $input, $this->secrets());
+        } catch (DeployException $e) {
+            $target = $id !== '' ? (new Targets($this->work()))->get($id) : null;
+            return $this->a->page($this->a->tr('New target'), 'target', [
+                'target' => $target, 'type' => $type, 'def' => Targets::TYPES[$type] ?? ['label' => '', 'settings' => []],
+                'secretsSaved' => [], 'error' => $e->getMessage(),
+                'input' => ['name' => (string) $req->input('name')] + array_filter($input, static fn (string $f): bool => (Targets::TYPES[$type]['settings'][$f][1] ?? '') !== 'secret', ARRAY_FILTER_USE_KEY),
+            ], 422);
+        }
+        return $this->a->done('publish', $this->a->tr('Saved.'));
+    }
+
+    public function rPostPublishTargetDelete(): Response
+    {
+        (new Targets($this->work()))->delete((string) $this->a->req->input('id'), $this->secrets());
+        return $this->a->done('publish', $this->a->tr('Removed. Nothing was deleted where it published to.'));
+    }
+
+    public function rPostPublishRun(): Response
+    {
+        $id = (string) $this->a->req->input('id');
+        if ((new Targets($this->work()))->get($id) === null) {
+            return $this->a->done('publish', $this->a->tr('That target no longer exists.'));
+        }
+        try {
+            Launcher::start($this->work(), $id);
+        } catch (DeployException $e) {
+            return $this->a->done('publish', $e->getMessage());
+        }
+        return $this->a->done('publish-status', $this->a->tr('Publishing started.'));
+    }
+
+    public function rGetPublishStatus(): Response
+    {
+        $status = (new Status($this->work()))->read();
+        $res = $this->a->page($this->a->tr('Publishing'), 'status', ['status' => $status]);
+        return $res;
+    }
+
+    private function work(): string
+    {
+        return $this->a->app()->root;
+    }
+
+    private function secrets(): Secrets
+    {
+        return Secrets::forSite($this->work());
+    }
+}

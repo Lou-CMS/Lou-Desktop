@@ -8,6 +8,7 @@ use Lou\Admin\Desktop;
 use Lou\App;
 use Lou\Build\Builder;
 use Lou\Plugin\Plugins;
+use Lou\Settings;
 use Lou\Setup\Updater;
 use Lou\Support\Fs;
 use Lou\View;
@@ -44,12 +45,47 @@ final class WorkingCopy
         $state = SiteState::load($this->dir);
         $this->writeEnv();
         $plugins = $this->syncPlugins();
+        $this->installOwnPlugins();
         $built = null;
         if (!is_file($this->app()->outputDir() . '/index.html') || Updater::needsRebuild($this->app()) || $plugins !== []) {
             $built = (new Builder($this->app()))->build(View::MODE_LIVE);
         }
         return ['id' => $state->id, 'name' => $this->name(), 'admin' => $this->app()->adminPath(), 'built' => $built !== null,
             'lou' => App::VERSION, 'plugins' => $plugins];
+    }
+
+    /** Lou Desktop's own admin screens (Publish) as a local plugin of the working copy, always the app's copy, always on. */
+    private function installOwnPlugins(): void
+    {
+        foreach (['publish'] as $id) {
+            $src = dirname(__DIR__) . "/plugins/$id";
+            $dst = "$this->dir/local-plugins/$id";
+            if (self::treeHash($src) !== self::treeHash($dst)) {
+                Files::removeDir($dst);
+                foreach (Files::listFiles($src) as $rel) {
+                    Files::ensureDir(dirname("$dst/$rel"));
+                    copy("$src/$rel", "$dst/$rel");
+                }
+            }
+            $app = $this->app();
+            if ((Plugins::of($app)->state()[$id]['enabled'] ?? false) !== true) {
+                Settings::update($app, static function (array $s) use ($id): array {
+                    $s['plugins'][$id] = ['enabled' => true] + (is_array($s['plugins'][$id] ?? null) ? $s['plugins'][$id] : []);
+                    $s['plugins'][$id]['enabled'] = true;
+                    return $s;
+                });
+                Plugins::forget($app);
+            }
+        }
+    }
+
+    private static function treeHash(string $dir): string
+    {
+        $h = hash_init('sha256');
+        foreach (Files::listFiles($dir) as $rel) {
+            hash_update($h, $rel . "\0" . hash_file('sha256', "$dir/$rel") . "\0");
+        }
+        return hash_final($h);
     }
 
     /**
@@ -145,10 +181,12 @@ final class WorkingCopy
         $file = "$this->dir/.env.php";
         $env = is_file($file) ? (static fn (string $f): mixed => require $f)($file) : [];
         $env = is_array($env) ? $env : [];
-        if (($env['profile'] ?? null) === App::PROFILE_DESKTOP) {
+        // local plugins: Lou Desktop's own Publish screen is one (installOwnPlugins)
+        if (($env['profile'] ?? null) === App::PROFILE_DESKTOP && ($env['local_plugins'] ?? null) === true) {
             return;
         }
         $env['profile'] = App::PROFILE_DESKTOP;
+        $env['local_plugins'] = true;
         Fs::write($file, "<?php\n\nreturn " . var_export($env, true) . ";\n");
     }
 

@@ -12,6 +12,13 @@ declare(strict_types=1);
 use Lou\Http\HttpClient;
 use Lou\Setup\Release;
 use LouDesktop\CoreUpdates;
+use LouDesktop\Deploy\Deployer;
+use LouDesktop\Deploy\DeployException;
+use LouDesktop\Deploy\FolderTransport;
+use LouDesktop\Deploy\FtpTransport;
+use LouDesktop\Deploy\RemotePath;
+use LouDesktop\Deploy\SftpTransport;
+use LouDesktop\Deploy\Transport;
 use LouDesktop\Export;
 use LouDesktop\Files;
 use LouDesktop\Gate;
@@ -114,6 +121,218 @@ try {
     check(!is_file("$tmp/escape.txt") && !is_file(dirname($tmp) . '/escape.txt'), 'open: nothing written outside');
     file_put_contents("$tmp/notzip.lou", 'hello');
     throws(static fn () => SiteFile::open("$tmp/notzip.lou", "$tmp/work4"), 'open: refuses a file that is not a zip');
+
+    // ---------------------------------------------------------------- publishing (deploy engine, folder and zip targets)
+    $siteId = SiteState::load($work)->id;
+    $sec = new Secrets($siteId, null, "$tmp/appdata-deploy");
+    $copy = new WorkingCopy($work);
+    $deployer = new Deployer($copy, $sec);
+    $targets = $deployer->targets();
+    throws(static fn () => $targets->save(null, 'folder', 'x', ['path' => 'relative/dir'], $sec), 'deploy: a folder must be a full path');
+    throws(static fn () => $targets->save(null, 'zip', 'x', ['path' => "$tmp/site.tar"], $sec), 'deploy: a zip target must end in .zip');
+    throws(static fn () => $targets->save(null, 'ftp-nope', 'x', [], $sec), 'deploy: unknown kinds are refused');
+    $out = "$tmp/published";
+    Files::ensureDir($out);
+    file_put_contents("$out/mine.txt", 'not from Lou');
+    $fid = $targets->save(null, 'folder', 'My folder', ['path' => $out], $sec);
+    check(is_file("$work/.lou/targets.json") && !str_contains((string) file_get_contents("$work/.lou/targets.json"), 'password'), 'deploy: targets live in .lou/ (travel with the file)');
+    $r1 = $deployer->run($fid);
+    check($r1['sent'] === $r1['files'] && $r1['files'] > 5 && is_file("$out/index.html"), 'deploy: the first publish sends everything');
+    check(!glob("$out/*.php") && !is_dir("$out/" . trim((string) $copy->app()->config['endpoint_dir'], '/') . '/p'), 'deploy: no PHP, no previews');
+    $m = $targets->manifest($fid);
+    check(($m['complete'] ?? false) === true && count($m['files']) === $r1['files'], 'deploy: the manifest records every file');
+    $r2 = $deployer->run($fid);
+    check($r2['sent'] === 0 && $r2['removed'] === 0 && $r2['unchanged'] === $r1['files'], 'deploy: nothing changed, nothing sent');
+    Files::ensureDir("$work/site/assets/extra");
+    file_put_contents("$work/site/assets/extra/new.txt", 'new file');
+    $r3 = $deployer->run($fid);
+    check($r3['sent'] >= 1 && is_file("$out/assets/extra/new.txt"), 'deploy: a new file is sent ' . json_encode($r3['sent']));
+    unlink("$work/site/assets/extra/new.txt");
+    rmdir("$work/site/assets/extra");
+    $r4 = $deployer->run($fid);
+    check($r4['removed'] >= 1 && !is_file("$out/assets/extra/new.txt") && !is_dir("$out/assets/extra"), 'deploy: a removed file (and its empty folder) goes');
+    check(is_file("$out/mine.txt"), 'deploy: files it did not put there are left alone');
+    // sending stops halfway: what arrived is remembered, the next publish sends the rest
+    unlink("$out/index.html");
+    @unlink($work . '/.lou/deploys/' . $fid . '.json');
+    $n = 0;
+    $flaky = new Deployer($copy, $sec, static function (array $t, Secrets $s) use (&$n): Transport {
+        return new class ((string) $t['settings']['path'], $n) implements Transport {
+            private FolderTransport $f;
+            public function __construct(string $dir, private int &$n) { $this->f = new FolderTransport($dir); }
+            public function open(): void { $this->f->open(); }
+            public function put(string $rel, string $local): void { if (++$this->n > 3) { throw new DeployException('Connection lost.'); } $this->f->put($rel, $local); }
+            public function delete(string $rel): void { $this->f->delete($rel); }
+            public function close(): void {}
+            public function abort(): void {}
+            public function full(): bool { return false; }
+        };
+    });
+    throws(static fn () => $flaky->run($fid), 'deploy: a failure is reported');
+    $st = $deployer->status()->read();
+    check(($st['state'] ?? '') === 'failed' && str_contains((string) $st['error'], 'Connection lost'), 'deploy: the status says why');
+    $m = $targets->manifest($fid);
+    check(($m['complete'] ?? true) === false && count($m['files']) === 3, 'deploy: a broken publish remembers what arrived');
+    $r5 = $deployer->run($fid);
+    check($r5['sent'] === $r1['files'] - 3 && is_file("$out/index.html"), 'deploy: the next publish sends only the rest');
+    // zip
+    $zid = $targets->save(null, 'zip', '', ['path' => "$tmp/site-export.zip"], $sec);
+    $rz = $deployer->run($zid);
+    $z = new ZipArchive();
+    check($z->open("$tmp/site-export.zip") === true && $z->locateName('index.html') !== false && $z->numFiles === $rz['files'], 'deploy: a zip of the whole site');
+    $z->close();
+    check($deployer->run($zid)['sent'] === $rz['files'], 'deploy: a zip is always whole');
+    check($targets->get($zid)['name'] === 'A zip file', 'deploy: an unnamed target is named after its kind');
+    // one at a time
+    $held = new \LouDesktop\Deploy\Status($work);
+    $held->lock();
+    throws(static fn () => $deployer->run($fid), 'deploy: one publish at a time');
+    $held->unlock();
+    foreach (['a/b.html', 'index.html'] as $p) {
+        check(Deployer::safeRel($p), "deploy: safe path $p");
+    }
+    foreach (['../x', 'a/../../x', '/etc/x', 'C:/x', 'a\\b', ''] as $p) {
+        check(!Deployer::safeRel($p), 'deploy: refuses ' . json_encode($p));
+    }
+    $targets->delete($zid, $sec);
+    check($targets->get($zid) === null && $targets->manifest($zid) === null && is_file("$tmp/site-export.zip"), 'deploy: removing a target deletes nothing where it published');
+
+    // ---------------------------------------------------------------- FTP and SFTP targets
+    throws(static fn () => $targets->save(null, 'ftp', 'x', ['host' => 'ftp://example.com/x', 'user' => 'u', 'password' => 'p'], $sec), 'ftp: the server is a host name, not a URL');
+    throws(static fn () => $targets->save(null, 'ftp', 'x', ['host' => 'ftp.example.com', 'port' => '99999', 'user' => 'u', 'password' => 'p'], $sec), 'ftp: the port is checked');
+    throws(static fn () => $targets->save(null, 'ftp', 'x', ['host' => 'ftp.example.com', 'user' => 'u', 'password' => 'p', 'folder' => '/a/../b'], $sec), 'ftp: no .. in the folder');
+    throws(static fn () => $targets->save(null, 'ftp', 'x', ['host' => 'ftp.example.com', 'user' => 'u'], $sec), 'ftp: a password is needed');
+    throws(static fn () => $targets->save(null, 'sftp', 'x', ['host' => 'ssh.example.com', 'user' => 'u'], $sec), 'sftp: a password or a key is needed');
+    $sid = $targets->save(null, 'sftp', 'SSH', ['host' => 'ssh.example.com', 'user' => 'u', 'password' => 'pw'], $sec);
+    check(!str_contains((string) file_get_contents("$work/.lou/targets.json"), 'pw"') && $sec->get("target.$sid.password") === 'pw', 'sftp: the password goes to the secrets, not targets.json');
+    $targets->remember($sid, 'host_key', 'SHA256:abc');
+    $targets->save($sid, 'sftp', 'SSH', ['host' => 'ssh.example.com', 'user' => 'u2', 'password' => ''], $sec);
+    check(($targets->get($sid)['settings']['host_key'] ?? '') === 'SHA256:abc' && $sec->get("target.$sid.password") === 'pw', 'sftp: changing the user keeps the host key and the saved password');
+    $targets->save($sid, 'sftp', 'SSH', ['host' => 'other.example.com', 'user' => 'u2', 'password' => ''], $sec);
+    check(!isset($targets->get($sid)['settings']['host_key']), 'sftp: another server forgets the old host key');
+    $targets->delete($sid, $sec);
+    check($sec->get("target.$sid.password") === null, 'sftp: removing a target removes its secrets');
+    check(SftpTransport::fingerprint('ssh-ed25519 ' . base64_encode('blob')) === 'SHA256:' . rtrim(base64_encode(hash('sha256', 'blob', true)), '='), 'sftp: fingerprints look like OpenSSH\'s');
+    $rp = new RemotePath('/public_html/');
+    check($rp->file('a/b.html') === '/public_html/a/b.html' && $rp->parents('a/b/c.html') === ['/public_html/a/b', '/public_html/a'], 'remote paths');
+    check((new RemotePath(''))->file('x.html') === './x.html' && (new RemotePath('/'))->file('x.html') === '/x.html', 'remote paths: login folder and server top');
+    $closed = (static function (): int { $s = stream_socket_server('tcp://127.0.0.1:0'); $p = (int) substr((string) strrchr((string) stream_socket_get_name($s, false), ':'), 1); fclose($s); return $p; })();
+    throws(static fn () => (new FtpTransport('127.0.0.1', $closed, 'u', 'p', '/', false, true, 3))->open(), 'ftp: an unreachable server is a clear error');
+    throws(static fn () => (new SftpTransport('127.0.0.1', $closed, 'u', 'p', '', '', '', static fn () => null, 3))->open(), 'sftp: an unreachable server is a clear error');
+
+    // against real servers where the environment offers them (CI on Linux starts both): "host port user password"
+    foreach (['ftp' => getenv('LOU_DESKTOP_TEST_FTP'), 'sftp' => getenv('LOU_DESKTOP_TEST_SFTP')] as $type => $spec) {
+        if (!is_string($spec) || $spec === '') {
+            continue;
+        }
+        [$h, $p, $u, $pw] = explode(' ', $spec) + ['', '', '', ''];
+        $remoteDir = 'lou-test-' . bin2hex(random_bytes(3));
+        $rid = $targets->save(null, $type, strtoupper($type), ['host' => $h, 'port' => $p, 'user' => $u, 'password' => $pw, 'folder' => $remoteDir, 'secure' => ''], $sec);
+        $r = $deployer->run($rid);
+        check($r['sent'] === $r['files'] && $r['files'] > 5, "$type: the first publish sends everything");
+        check($deployer->run($rid)['sent'] === 0, "$type: nothing changed, nothing sent");
+        Files::ensureDir("$work/site/assets/extra");
+        file_put_contents("$work/site/assets/extra/new.txt", 'new file');
+        check($deployer->run($rid)['sent'] >= 1, "$type: a new file is sent");
+        unlink("$work/site/assets/extra/new.txt");
+        rmdir("$work/site/assets/extra");
+        check($deployer->run($rid)['removed'] >= 1, "$type: a removed file is removed");
+        if ($type === 'sftp') {
+            $known = (string) ($targets->get($rid)['settings']['host_key'] ?? '');
+            check(str_starts_with($known, 'SHA256:'), 'sftp: the host key is remembered at the first publish');
+            $targets->remember($rid, 'host_key', 'SHA256:somebodyelse');
+            throws(static fn () => $deployer->run($rid), 'sftp: a changed host key stops the publish');
+            check(str_contains((string) ($deployer->status()->read()['error'] ?? ''), 'identity has changed'), 'sftp: and says why');
+            $wrong = $targets->save(null, 'sftp', 'bad', ['host' => $h, 'port' => $p, 'user' => $u, 'password' => 'wrong-password'], $sec);
+            throws(static fn () => $deployer->run($wrong), 'sftp: a wrong password is refused');
+        }
+        $timings["{$type}_test"] = 'ran';
+    }
+
+    // ---------------------------------------------------------------- GitHub Pages (REST Git Data API, faked here)
+    throws(static fn () => $targets->save(null, 'github', 'x', ['repo' => 'https://github.com/acme/site', 'token' => 't'], $sec), 'github: the repository is owner/name');
+    $gh = new class implements HttpClient {
+        /** @var array<string, string> */ public array $blobs = [];
+        /** @var array<string, array<string, string>> */ public array $trees = [];
+        /** @var array<string, array{tree: string, parents: list<string>}> */ public array $commits = [];
+        /** @var array<string, string> */ public array $refs = [];
+        public int $calls = 0;
+        public string $token = '';
+        public function request(string $method, string $url, array $headers = [], ?string $body = null): array
+        {
+            $this->calls++;
+            $this->token = (string) ($headers['Authorization'] ?? '');
+            $path = substr($url, strlen('https://api.github.com/repos/acme/site'));
+            $b = json_decode((string) $body, true);
+            $j = static fn (int $s, array $d): array => ['status' => $s, 'body' => (string) json_encode($d)];
+            if ($method === 'GET' && $path === '') {
+                return $j(200, ['permissions' => ['push' => true]]);
+            }
+            if ($method === 'GET' && preg_match('#^/git/ref/heads/(.+)$#', $path, $m)) {
+                return isset($this->refs[$m[1]]) ? $j(200, ['object' => ['sha' => $this->refs[$m[1]]]]) : $j(404, ['message' => 'Not Found']);
+            }
+            if ($method === 'POST' && $path === '/git/blobs') {
+                $data = base64_decode($b['content']);
+                $sha = sha1("blob $data");
+                $this->blobs[$sha] = $data;
+                return $j(201, ['sha' => $sha]);
+            }
+            if ($method === 'GET' && preg_match('#^/git/commits/(\w+)$#', $path, $m)) {
+                return $j(200, ['tree' => ['sha' => $this->commits[$m[1]]['tree']]]);
+            }
+            if ($method === 'POST' && $path === '/git/trees') {
+                $files = isset($b['base_tree']) ? $this->trees[$b['base_tree']] : [];
+                foreach ($b['tree'] as $e) {
+                    if ($e['sha'] === null) { unset($files[$e['path']]); } else { $files[$e['path']] = $e['sha']; }
+                }
+                ksort($files);
+                $sha = sha1('tree ' . json_encode($files));
+                $this->trees[$sha] = $files;
+                return $j(201, ['sha' => $sha]);
+            }
+            if ($method === 'POST' && $path === '/git/commits') {
+                $sha = sha1('commit ' . json_encode($b) . count($this->commits));
+                $this->commits[$sha] = ['tree' => $b['tree'], 'parents' => $b['parents']];
+                return $j(201, ['sha' => $sha]);
+            }
+            if ($method === 'POST' && $path === '/git/refs') {
+                $this->refs[substr($b['ref'], 11)] = $b['sha'];
+                return $j(201, []);
+            }
+            if ($method === 'PATCH' && preg_match('#^/git/refs/heads/(.+)$#', $path, $m)) {
+                $this->refs[$m[1]] = $b['sha'];
+                return $j(200, []);
+            }
+            return $j(404, ['message' => "no $method $path"]);
+        }
+        /** @return array<string, string> path => contents on a branch */
+        public function files(string $branch): array
+        {
+            $out = [];
+            foreach ($this->trees[$this->commits[$this->refs[$branch]]['tree']] as $p => $sha) { $out[$p] = $this->blobs[$sha]; }
+            return $out;
+        }
+    };
+    $gid = $targets->save(null, 'github', 'Pages', ['repo' => 'acme/site', 'branch' => '', 'token' => 'github_pat_secret'], $sec);
+    check(!str_contains((string) file_get_contents("$work/.lou/targets.json"), 'github_pat'), 'github: the token is not in targets.json');
+    $ghDeployer = new Deployer($copy, $sec, static fn (array $t, Secrets $s): Transport => Deployer::transport($t, $s, null, 'www.example.org', $gh));
+    $g1 = $ghDeployer->run($gid);
+    $onBranch = $gh->files('gh-pages');
+    check($g1['sent'] === $g1['files'] && isset($onBranch['index.html']) && count($onBranch) === $g1['files'] + 2, 'github: the first publish is one commit with every file on gh-pages');
+    check(isset($onBranch['.nojekyll']) && ($onBranch['CNAME'] ?? '') === "www.example.org\n", 'github: .nojekyll (keeps _ folders) and CNAME for the site address');
+    check($gh->token === 'Bearer github_pat_secret', 'github: the token from the keychain is sent');
+    $before = count($gh->commits);
+    Files::ensureDir("$work/site/assets/extra");
+    file_put_contents("$work/site/assets/extra/new.txt", 'new file');
+    $g2 = $ghDeployer->run($gid);
+    check($g2['sent'] === 1 && count($gh->commits) === $before + 1 && ($gh->files('gh-pages')['assets/extra/new.txt'] ?? '') === 'new file', 'github: a change is one more commit with only that file');
+    $parent = $gh->commits[$gh->refs['gh-pages']]['parents'];
+    check(count($parent) === 1, 'github: commits build on the last one (history kept)');
+    unlink("$work/site/assets/extra/new.txt");
+    rmdir("$work/site/assets/extra");
+    $ghDeployer->run($gid);
+    check(!isset($gh->files('gh-pages')['assets/extra/new.txt']) && count($gh->files('gh-pages')) === $g1['files'] + 2, 'github: a removed file is removed from the branch');
+    $targets->delete($gid, $sec);
 
     // ---------------------------------------------------------------- import, resume, recovery (the CLI the app runs)
     $cli = static function (string ...$args): array {
@@ -439,6 +658,32 @@ try {
     check(in_array($rebuild['status'], [200, 303], true) && filemtime("$work/public/index.html") > $before, 'server: Rebuild from the dashboard builds the site');
     $noCsrf = $http('POST', "$admin?r=rebuild", $cookie(), '_csrf=wrong');
     check($noCsrf['status'] >= 400, 'server: Lou\'s CSRF check still applies');
+
+    // the Publish screen (Lou Desktop's local plugin) and a publish started from it
+    check(str_contains($dash['body'], 'r=publish'), 'publish: in the admin menu');
+    $pub = $http('GET', "$admin?r=publish", $cookie());
+    check($pub['status'] === 200 && str_contains($pub['body'], 'Publish to the web'), 'publish: the screen opens');
+    $csrfTok = rawurlencode($m[1] ?? '');
+    $origin = ['Origin' => "http://127.0.0.1:$port"];
+    $webOut = "$tmp/published-from-admin";
+    $save = $http('POST', "$admin?r=publish-target", $cookie() + $origin, "_csrf=$csrfTok&type=folder&name=Web&s_path=" . rawurlencode($webOut));
+    check($save['status'] === 303, 'publish: a target is saved from the form ' . $save['status']);
+    $tid = '';
+    foreach ((new \LouDesktop\Deploy\Targets($work))->all() as $tg) {
+        if ($tg['name'] === 'Web') {
+            $tid = $tg['id'];
+        }
+    }
+    $run = $http('POST', "$admin?r=publish-run", $cookie() + $origin, "_csrf=$csrfTok&id=$tid");
+    check($run['status'] === 303 && str_contains($run['headers']['location'] ?? '', 'publish-status'), 'publish: Publish starts it and shows the progress');
+    $state = '';
+    for ($i = 0; $i < 300 && !in_array($state, ['done', 'failed', 'stopped'], true); $i++) {
+        usleep(100_000);
+        $state = (string) ((new \LouDesktop\Deploy\Status($work))->read()['state'] ?? '');
+    }
+    check($state === 'done' && is_file("$webOut/index.html"), 'publish: the background publish finishes ' . json_encode((new \LouDesktop\Deploy\Status($work))->read()));
+    $progress = $http('GET', "$admin?r=publish-status", $cookie());
+    check($progress['status'] === 200 && str_contains($progress['body'], 'Published to Web'), 'publish: the status page says how it went');
 
     proc_terminate($proc);
     proc_close($proc);

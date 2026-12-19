@@ -3,10 +3,10 @@
 Edit a [Lou](https://github.com/Lou-CMS/Lou) site on your own computer and export it as plain static files for any
 web host. No PHP hosting, no install of PHP: the app ships its own.
 
-**Status: phase 3 (app basics).** It opens a `.lou` file in its own window with Lou's admin, saves it back, and exports a
+**Status: phase 4 (publishing).** It opens a `.lou` file in its own window with Lou's admin, saves it back, and exports a
 static zip. The working copy runs in Lou core's desktop profile (`'profile' => 'desktop'` in its `.env.php`): builds
 have no PHP, the admin has no login screen and leaves out what needs a server, and the export is Lou's own static
-export. Lou updates come from Lou's signed releases. Secrets go to the OS keychain. Deploy targets and app signing come next.
+export. Lou updates come from Lou's signed releases. Secrets go to the OS keychain. Publishing works to a folder, a zip, FTP/FTPS, SFTP and GitHub Pages; more targets and app signing come next.
 
 ## How it works
 
@@ -43,6 +43,22 @@ Tauri window (system webview)  ──http──▶  bundled static PHP, php -S 1
   it. The newer of the downloaded and the bundled Lou is used, so an app update with a newer Lou takes over by
   itself. Sites opened afterwards get the plugins that came with that Lou and are rebuilt once.
 
+- **Publish to the web** is a screen in the admin's menu: Lou Desktop's own plugin (`php/plugins/publish/`),
+  installed into every working copy's `local-plugins/` and kept on. Each site has its own list of places to
+  publish to (targets, in `.lou/targets.json`, so they travel with the file; passwords go to the keychain). A
+  publish runs in its own PHP process (`desktop.php deploy`), so the editor stays free. It builds the site into
+  a temporary folder, hashes every file and compares them with the last publish to that target
+  (`.lou/deploys/<target>.json`). Then it sends only new and changed files, with pages last, and removes only
+  files an earlier publish put there. If sending stops halfway, the next publish carries on. Targets:
+  - **a folder** or **a zip file** on this computer;
+  - **FTP / FTPS** (PHP's ftp extension; FTPS encrypts but PHP does not check the server's certificate);
+  - **SFTP** with a password or a private key (bundled [phpseclib](php/vendor/README.md)). The first publish
+    remembers the server's host key fingerprint, and a changed one stops later publishes, like ssh does;
+  - **GitHub Pages** through the REST API (no Git needed): one commit per publish on `gh-pages` (or another
+    branch) with only the changed files, plus `.nojekyll` and a `CNAME` for the site address. Needs a
+    fine-grained token with Contents read and write.
+
+  GitLab Pages, Netlify, Cloudflare Pages and S3 come next.
 - **Secrets** (deploy passwords, API tokens) never go into the site or its `.lou` file. They live in the OS
   keychain (Windows Credential Manager, macOS Keychain, Linux Secret Service). PHP can't reach the keychain
   itself, so the app runs a small broker on 127.0.0.1 (`src-tauri/src/secrets.rs`) and gives each site
@@ -58,7 +74,7 @@ Tauri window (system webview)  ──http──▶  bundled static PHP, php -S 1
 |---|---|
 | `src-tauri/` | The shell (Rust, Tauri 2): windows, menu, dialogs, file association, starting PHP |
 | `ui/` | The start window (new site, open, recent sites): plain HTML/CSS/JS |
-| `php/` | Lou Desktop's PHP: `desktop.php` (open, save, export, new), `router.php` (local server), tests |
+| `php/` | Lou Desktop's PHP: `desktop.php` (open, save, export, new, deploy), `router.php` (local server), `src/Deploy/` (publishing), `plugins/publish/` (the Publish screen), `vendor/` (phpseclib), tests |
 | `php-build/craft.yml` | The static PHP recipe for [static-php-cli](https://static-php.dev) |
 | `lou/` | Lou core, pinned as a submodule (a release tag) |
 
