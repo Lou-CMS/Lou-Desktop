@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace LouDesktop\Deploy;
 
 use Lou\Build\Builder;
+use Lou\Http\CurlHttpClient;
+use Lou\Http\HttpClient;
 use Lou\Build\StaticExport;
 use Lou\View;
 use LouDesktop\Files;
@@ -35,7 +37,8 @@ final class Deployer
     ) {
         $this->make = $make !== null
             ? fn (array $t): Transport => $make($t, $this->secrets)
-            : fn (array $t): Transport => self::transport($t, $this->secrets);
+            : fn (array $t): Transport => self::transport($t, $this->secrets, $this->targets(),
+                $this->copy->app()->baseUrlConfigured() ? (string) parse_url((string) $this->copy->app()->config['base_url'], PHP_URL_HOST) : '');
     }
 
     public function targets(): Targets
@@ -54,17 +57,48 @@ final class Deployer
         return match ($type) {
             'folder' => FolderTransport::check((string) ($settings['path'] ?? '')),
             'zip'    => ZipTransport::check((string) ($settings['path'] ?? '')),
+            'ftp', 'sftp' => self::serverProblem($settings),
+            'github' => GitHubPagesTransport::check((string) ($settings['repo'] ?? ''), (string) ($settings['branch'] ?? '')),
             default  => null,
         };
     }
 
-    /** @param array<string, mixed> $target */
-    public static function transport(array $target, Secrets $secrets): Transport
+    /** @param array<string, mixed> $settings */
+    private static function serverProblem(array $settings): ?string
+    {
+        $host = (string) ($settings['host'] ?? '');
+        if (!preg_match('/^[A-Za-z0-9.-]+$/', $host) && filter_var(trim($host, '[]'), FILTER_VALIDATE_IP) === false) {
+            return 'Give the server\'s name without ftp:// or a path, for example ftp.example.com.';
+        }
+        $port = (string) ($settings['port'] ?? '');
+        if ($port !== '' && (!ctype_digit($port) || (int) $port < 1 || (int) $port > 65535)) {
+            return 'The port is a number from 1 to 65535.';
+        }
+        return RemotePath::checkFolder((string) ($settings['folder'] ?? ''));
+    }
+
+    /**
+     * @param array<string, mixed> $target
+     * @param ?Targets $targets where the transport may write back what it learns (an SFTP host key)
+     */
+    public static function transport(array $target, Secrets $secrets, ?Targets $targets = null, string $siteHost = '', ?HttpClient $http = null): Transport
     {
         $s = $target['settings'];
+        $id = (string) $target['id'];
+        $secret = static fn (string $f): string => (string) $secrets->get("target.$id.$f");
+        $port = static fn (int $default): int => ($s['port'] ?? '') !== '' ? (int) $s['port'] : $default;
         return match ($target['type']) {
             'folder' => new FolderTransport((string) $s['path']),
             'zip'    => new ZipTransport((string) $s['path']),
+            'ftp'    => new FtpTransport((string) $s['host'], $port(21), (string) $s['user'], $secret('password'),
+                (string) ($s['folder'] ?? ''), (bool) ($s['secure'] ?? true)),
+            'sftp'   => new SftpTransport((string) $s['host'], $port(22), (string) $s['user'], $secret('password'), $secret('private_key'),
+                (string) ($s['folder'] ?? ''), (string) ($s['host_key'] ?? ''),
+                static function (string $fp) use ($targets, $id): void {
+                    $targets?->remember($id, 'host_key', $fp);
+                }),
+            'github' => new GitHubPagesTransport($http ?? new CurlHttpClient(60), (string) $s['repo'],
+                ($s['branch'] ?? '') !== '' ? (string) $s['branch'] : 'gh-pages', $secret('token'), $siteHost),
             default  => throw new DeployException('Unknown kind of target.'),
         };
     }

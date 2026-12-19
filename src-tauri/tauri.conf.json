@@ -34,6 +34,7 @@
       "../php/desktop.php": "php-scripts/desktop.php",
       "../php/src/": "php-scripts/src/",
       "../php/plugins/": "php-scripts/plugins/",
+      "../php/vendor/": "php-scripts/vendor/",
       "../lou/src/": "lou/src/",
       "../lou/stubs/": "lou/stubs/",
       "../lou/site/": "lou/site/",

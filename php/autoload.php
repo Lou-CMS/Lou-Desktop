@@ -20,6 +20,19 @@ define('LOU_DESKTOP_BUNDLED', $bundled);
 define('LOU_DESKTOP_CORE', $core);
 require $core . '/src/autoload.php';
 
+// bundled libraries (vendor/README.md): phpseclib for SFTP and what it needs
+spl_autoload_register(static function (string $class): void {
+    foreach (['phpseclib3\\' => '/vendor/phpseclib/phpseclib/', 'ParagonIE\\ConstantTime\\' => '/vendor/constant_time_encoding/src/'] as $prefix => $dir) {
+        if (str_starts_with($class, $prefix)) {
+            $file = __DIR__ . $dir . str_replace('\\', '/', substr($class, strlen($prefix))) . '.php';
+            if (is_file($file)) {
+                require $file;
+            }
+            return;
+        }
+    }
+});
+
 spl_autoload_register(static function (string $class): void {
     if (str_starts_with($class, 'LouDesktop\\')) {
         $file = __DIR__ . '/src/' . str_replace('\\', '/', substr($class, 11)) . '.php';

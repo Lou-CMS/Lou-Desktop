@@ -13,7 +13,12 @@ $value = static fn (string $f): string => (string) ($input[$f] ?? ($target['sett
   <label><?= $t('Name') ?> <input name="name" maxlength="80" value="<?= $e((string) ($input['name'] ?? ($target['name'] ?? ''))) ?>" placeholder="<?= $t($def['label']) ?>"></label>
   <?php foreach ($def['settings'] as $field => $f): [$label, $kind, $required] = $f; $help = $f[3] ?? ''; ?>
     <?php if ($kind === 'bool'): ?>
-    <label class="check"><input type="checkbox" name="s_<?= $e($field) ?>" value="1"<?= $value($field) ? ' checked' : '' ?>> <?= $t($label) ?></label>
+    <?php $on = $target === null && $input === [] ? (bool) ($f[4] ?? false) : (bool) ($input[$field] ?? ($target['settings'][$field] ?? false)); ?>
+    <label class="check"><input type="checkbox" name="s_<?= $e($field) ?>" value="1"<?= $on ? ' checked' : '' ?>> <?= $t($label) ?></label>
+    <?php elseif ($kind === 'secret' && $field === 'private_key'): ?>
+    <label><?= $t($label) ?>
+      <textarea name="s_<?= $e($field) ?>" rows="4" autocomplete="off" spellcheck="false" placeholder="<?= !empty($secretsSaved[$field]) ? $t('Saved in the keychain. Leave empty to keep it.') : '' ?>"></textarea>
+    </label>
     <?php elseif ($kind === 'secret'): ?>
     <label><?= $t($label) ?>
       <input type="password" name="s_<?= $e($field) ?>" autocomplete="off"<?= $required && empty($secretsSaved[$field]) ? ' required' : '' ?> placeholder="<?= !empty($secretsSaved[$field]) ? $t('Saved in the keychain. Leave empty to keep it.') : '' ?>">
@@ -23,6 +28,7 @@ $value = static fn (string $f): string => (string) ($input[$f] ?? ($target['sett
     <?php endif ?>
     <?php if ($help !== ''): ?><p class="muted"><small><?= $t($help) ?></small></p><?php endif ?>
   <?php endforeach ?>
+  <?php if (!empty($target['settings']['host_key'])): ?><p class="muted"><small><?= $t('Server identity, remembered at the first publish: {key}', ['key' => (string) $target['settings']['host_key']]) ?></small></p><?php endif ?>
   <p class="muted"><small><?= $t('Passwords and tokens are kept in this computer\'s keychain, never in the site or its file.') ?></small></p>
   <div><button class="btn btn-primary" type="submit"><?= $t('Save') ?></button> <a class="btn" href="<?= $self ?>?r=publish"><?= $t('Cancel') ?></a></div>
 </form>

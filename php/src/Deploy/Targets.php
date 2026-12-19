@@ -16,8 +16,8 @@ use LouDesktop\Secrets;
 final class Targets
 {
     /**
-     * type => [label, settings => [field => [label, kind (text|path|secret|bool), required, help]]]
-     * @var array<string, array{label: string, settings: array<string, array{0: string, 1: string, 2: bool, 3?: string}>}>
+     * type => [label, settings => [field => [label, kind (text|path|secret|bool), required, help, default]]]
+     * @var array<string, array{label: string, settings: array<string, array{0: string, 1: string, 2: bool, 3?: string, 4?: bool}>}>
      */
     public const TYPES = [
         'folder' => ['label' => 'A folder on this computer', 'settings' => [
@@ -26,7 +26,31 @@ final class Targets
         'zip' => ['label' => 'A zip file', 'settings' => [
             'path' => ['Zip file', 'path', true, 'The full path of the .zip file to write, for example /Users/me/Desktop/example-site.zip. Each publish writes the whole site again.'],
         ]],
+        'ftp' => ['label' => 'A web host over FTP', 'settings' => [
+            'host'     => ['Server', 'text', true, 'From your host, for example ftp.example.com.'],
+            'port'     => ['Port', 'text', false, 'Leave empty for 21.'],
+            'user'     => ['User name', 'text', true],
+            'password' => ['Password', 'secret', true],
+            'folder'   => ['Folder on the server', 'text', false, 'Where the site\'s files go, for example /public_html. Empty: the folder you land in after signing in.'],
+            'secure'   => ['Encrypted (FTPS)', 'bool', false, 'Recommended. Untick only if your host offers plain FTP alone.', true],
+        ]],
+        'sftp' => ['label' => 'A web host over SFTP (SSH)', 'settings' => [
+            'host'        => ['Server', 'text', true, 'For example ssh.example.com.'],
+            'port'        => ['Port', 'text', false, 'Leave empty for 22.'],
+            'user'        => ['User name', 'text', true],
+            'password'    => ['Password', 'secret', false, 'Or the private key\'s passphrase when you give a key.'],
+            'private_key' => ['Private key', 'secret', false, 'Paste the whole key (-----BEGIN … KEY----- …) to sign in with a key instead of a password.'],
+            'folder'      => ['Folder on the server', 'text', false, 'Where the site\'s files go, for example /var/www/example.com. Empty: your home folder.'],
+        ]],
+        'github' => ['label' => 'GitHub Pages', 'settings' => [
+            'repo'   => ['Repository', 'text', true, 'owner/name, for example acme/example-site. In the repository\'s Settings → Pages, choose "Deploy from a branch" and the branch below.'],
+            'branch' => ['Branch', 'text', false, 'Leave empty for gh-pages. Each publish is one commit on it.'],
+            'token'  => ['Access token', 'secret', true, 'A fine-grained personal access token for this repository only, with Contents: read and write (github.com → Settings → Developer settings).'],
+        ]],
     ];
+
+    /** Settings a target keeps that aren't in its form, and the fields that make them out of date when changed. */
+    private const KEPT = ['host_key' => ['host', 'port']];
 
     public function __construct(private readonly string $work)
     {
@@ -88,6 +112,18 @@ final class Targets
             }
             $settings[$field] = $value;
         }
+        if ($type === 'sftp' && trim((string) ($input['password'] ?? '')) === '' && trim((string) ($input['private_key'] ?? '')) === ''
+            && $secrets->get("target.$id.password") === null && $secrets->get("target.$id.private_key") === null) {
+            throw new DeployException('Give a password or a private key.');
+        }
+        // what the app learned on its own (SFTP: the server's host key) stays unless the server changed
+        foreach (self::KEPT as $key => $dependsOn) {
+            $before = $all[$id]['settings'] ?? [];
+            $same = array_reduce($dependsOn, static fn (bool $c, string $f): bool => $c && ($before[$f] ?? null) === ($settings[$f] ?? null), true);
+            if (isset($before[$key]) && $same) {
+                $settings[$key] = $before[$key];
+            }
+        }
         $problem = Deployer::transportProblem($type, $settings);
         if ($problem !== null) {
             throw new DeployException($problem);
@@ -96,6 +132,16 @@ final class Targets
         $all[$id] = ['id' => $id, 'type' => $type, 'name' => mb_substr($name, 0, 80), 'settings' => $settings];
         $this->write($all);
         return $id;
+    }
+
+    /** Set one setting the app learned (not from the form), e.g. an SFTP host key. */
+    public function remember(string $id, string $key, string $value): void
+    {
+        $all = $this->all();
+        if (isset($all[$id]) && isset(self::KEPT[$key])) {
+            $all[$id]['settings'][$key] = $value;
+            $this->write($all);
+        }
     }
 
     public function delete(string $id, Secrets $secrets): void
