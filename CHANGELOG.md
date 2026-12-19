@@ -1,0 +1,23 @@
+# Changelog
+
+Each release of Lou Desktop has a section here. The release job publishes a version when this file has a
+`## <version>` section for the version in `src-tauri/tauri.conf.json` and that version has no tag yet. Until then
+changes collect under `## Unreleased`.
+
+## Unreleased
+
+The first release of Lou Desktop: edit a Lou website on your computer, without a server, and publish it as plain
+files to any web host.
+
+### New
+
+- Sites are single `.lou` files (double-click to open), or folders. One window per site.
+- Import a site zip or a backup from a Lou server; export the website as a zip for any host or for a Lou server.
+- The same Lou admin as on a server, without logging in. Lou fixes of the bundled line come from Lou's signed
+  releases (Check for updates).
+- Publish to a folder, a zip file, FTP/FTPS, SFTP, GitHub Pages, GitLab Pages, Netlify or Cloudflare Pages. Only
+  changed files are sent. Passwords and tokens are kept in the system's keychain, never in the site.
+- Lou Desktop updates itself from its signed GitHub releases (installer and AppImage); the portable zip and Scoop
+  update the Scoop way.
+- Windows x64 (installer or portable zip, Scoop), macOS Apple silicon and Intel, Linux x64 (AppImage or .deb).
+  Not code-signed yet: Windows and macOS warn on the first start.

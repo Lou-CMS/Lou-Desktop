@@ -60,5 +60,14 @@
         "depends": ["libwebkit2gtk-4.1-0"]
       }
     }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "",
+      "endpoints": ["https://github.com/Lou-CMS/Lou-Desktop/releases/latest/download/latest.json"],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

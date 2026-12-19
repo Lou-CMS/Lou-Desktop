@@ -3,10 +3,10 @@
 Edit a [Lou](https://github.com/Lou-CMS/Lou) site on your own computer and export it as plain static files for any
 web host. No PHP hosting, no install of PHP: the app ships its own.
 
-**Status: phase 4 (publishing).** It opens a `.lou` file in its own window with Lou's admin, saves it back, and exports a
+**Status: packaging for the first release.** It opens a `.lou` file in its own window with Lou's admin, saves it back, and exports a
 static zip. The working copy runs in Lou core's desktop profile (`'profile' => 'desktop'` in its `.env.php`): builds
 have no PHP, the admin has no login screen and leaves out what needs a server, and the export is Lou's own static
-export. Lou updates come from Lou's signed releases. Secrets go to the OS keychain. Publishing works to a folder, a zip, FTP/FTPS, SFTP, GitHub Pages, GitLab Pages, Netlify and Cloudflare Pages; S3 and app signing come later.
+export. Lou updates come from Lou's signed releases. Secrets go to the OS keychain. Publishing works to a folder, a zip, FTP/FTPS, SFTP, GitHub Pages, GitLab Pages, Netlify and Cloudflare Pages; S3 and code signing come later. The app updates itself from its signed GitHub releases.
 
 ## How it works
 
@@ -82,6 +82,47 @@ Tauri window (system webview)  ──http──▶  bundled static PHP, php -S 1
   with a key in `secrets/key`). PHP side: `LouDesktop\Secrets::forSite($workDir)`. A copy of a `.lou` file
   keeps the site id, so it shares the secrets.
 
+## Install
+
+From the [latest release](https://github.com/Lou-CMS/Lou-Desktop/releases/latest):
+
+| System | File |
+|---|---|
+| Windows 10/11 x64 | `…_windows-x64-setup.exe` (installer), or `…_windows-x64-portable.zip` (unzip and run) |
+| macOS 11+ Apple silicon | `…_macos-arm64.dmg` |
+| macOS 11+ Intel | `…_macos-x64.dmg` |
+| Linux x64 | `…_linux-x64.AppImage`, or `…_linux-x64.deb` (needs `libwebkit2gtk-4.1-0`) |
+
+With [Scoop](https://scoop.sh) on Windows:
+
+```sh
+scoop bucket add lou https://github.com/Lou-CMS/Lou-Desktop
+scoop install lou/lou-desktop
+```
+
+`SHA256SUMS` in each release lists every file's checksum.
+
+**Updates.** The start window checks for a new Lou Desktop when it opens (and on Check for updates): the installer
+and the AppImage download it, check its signature (Tauri's updater, ed25519 key; public half in
+`tauri.conf.json`) and restart. The portable zip and Scoop installs (a `.portable` file next to the program) and the
+`.deb` don't update themselves: Scoop, a new zip or a new package does. Lou fixes of the bundled line still come in
+between, from Lou's own signed releases.
+
+## Releases
+
+A release is a version bump merged to main, like Lou's: set the version in `src-tauri/tauri.conf.json` and
+`src-tauri/Cargo.toml` (a test checks they match) and rename `## Unreleased` in `CHANGELOG.md` to `## <version>`.
+On that push the workflow's release job tags `v<version>` and publishes a GitHub release with the installers, the
+portable zip, the update files with their signatures, `latest.json` (what installed apps read),
+`SHA256SUMS` and the Scoop manifest, which it also commits to `bucket/lou-desktop.json` on main. Nobody pushes
+tags. The release notes are the version's changelog section (`php php/release.php notes`).
+
+The update files are signed with the `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
+secrets; the matching public key is `plugins.updater.pubkey` in `src-tauri/tauri.conf.json`. Make the pair on your
+own computer with `php php/UpdaterKey.php` (plain PHP with sodium, the same format as `cargo tauri signer
+generate`; it prints the keys and writes nothing). The release job refuses while the public key is empty. Without it the builds still work but make no update files, and the release job
+refuses. Losing the key means installed apps can't take updates any more: keep a copy somewhere safe.
+
 ## Repository
 
 | Folder | What |
@@ -108,7 +149,7 @@ cd src-tauri && cargo tauri dev -- -- "/path/to/My site.lou"
 Debug builds use your system PHP with its `php.ini`; release builds run the bundled static PHP with `-n`.
 The CI workflow builds the static PHP, runs the tests with it on every platform, and builds the installers
 (Windows NSIS, macOS `.app`/`.dmg` for Apple Silicon and Intel, Linux AppImage and `.deb`). Timings and sizes are
-in each run's summary.
+in each run's summary, and every run's files (named like the release files) are its artifacts.
 
 ## Unsigned builds
 

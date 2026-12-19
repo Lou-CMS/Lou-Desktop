@@ -1,6 +1,12 @@
 name: Build
-# Phase 1 spike: the static PHP, the PHP tests and a speed benchmark with that PHP, and the app's installers,
-# on every platform Lou Desktop supports. Unsigned (macOS gets an ad-hoc signature, which Apple Silicon needs).
+# The static PHP, the PHP tests and a speed benchmark with that PHP, and the app's installers, on every platform
+# Lou Desktop supports. Unsigned (macOS gets an ad-hoc signature, which Apple Silicon needs).
+#
+# Releases: a push to main whose version (src-tauri/tauri.conf.json) has a "## <version>" section in CHANGELOG.md
+# and no tag yet makes the release job tag it and publish a GitHub release with the installers, the portable zip,
+# SHA256SUMS, latest.json (what installed apps check for updates) and the Scoop manifest. Nobody pushes tags.
+# The update files are signed with the TAURI_SIGNING_PRIVATE_KEY secret; without it there are no update files
+# and no release.
 on:
   push:
     branches: [main, 'claude/**']
@@ -160,13 +166,60 @@ jobs:
           command -v cargo-tauri || cargo install tauri-cli --version "^2" --locked
 
       - name: Build the app
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           mkdir -p src-tauri/binaries
           cp "php-build/out/php$EXE" "src-tauri/binaries/lou-php-${{ matrix.target }}$EXE"
           cd src-tauri
+          # the update files (signed) only where the signing key is there: not on pull requests from forks
+          updater=()
+          if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            updater=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
+          else
+            echo "::notice::No TAURI_SIGNING_PRIVATE_KEY secret: built without update files"
+          fi
           start=$(date +%s)
-          cargo tauri build --bundles ${{ matrix.bundles }}
+          cargo tauri build --bundles ${{ matrix.bundles }} "${updater[@]}"
           echo "APP_BUILD_SECONDS=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
+
+      - name: Release files
+        run: |
+          shopt -s nullglob
+          version=$(php-build/out/php$EXE -r 'echo json_decode(file_get_contents("src-tauri/tauri.conf.json"))->version;')
+          cargo_version=$(sed -n 's/^version = "\(.*\)"/\1/p' src-tauri/Cargo.toml | head -n 1)
+          if [ "$version" != "$cargo_version" ]; then
+            echo "::error::tauri.conf.json says $version, Cargo.toml says $cargo_version"
+            exit 1
+          fi
+          n="Lou-Desktop_${version}_${{ matrix.name }}"
+          b=src-tauri/target/release/bundle
+          mkdir -p dist
+          copy() {   # copy <file> <name>, plus its update signature when there is one
+            cp "$1" "dist/$2"
+            if [ -f "$1.sig" ]; then cp "$1.sig" "dist/$2.sig"; fi
+          }
+          for f in $b/nsis/*-setup.exe; do copy "$f" "$n-setup.exe"; done
+          for f in $b/dmg/*.dmg; do copy "$f" "$n.dmg"; done
+          for f in $b/macos/*.app.tar.gz; do copy "$f" "$n.app.tar.gz"; done
+          for f in $b/appimage/*.AppImage; do copy "$f" "$n.AppImage"; done
+          for f in $b/deb/*.deb; do copy "$f" "$n.deb"; done
+          if [ "${{ matrix.name }}" = windows-x64 ]; then
+            # the portable zip (and Scoop) = the installer's files; .portable turns the app's own updater off
+            7z x -y -oportable "dist/$n-setup.exe" > /dev/null
+            rm -rf 'portable/$PLUGINSDIR' portable/uninstall.exe
+            touch portable/.portable
+            main=$(cd portable && ls *.exe | grep -v '^lou-php' | head -n 1)
+            test -n "$main" && test -f portable/lou-php.exe && test -f portable/php-scripts/desktop.php && test -f portable/lou/src/autoload.php
+            # the bundled PHP and Lou work from the unpacked files
+            portable/lou-php.exe -n portable/php-scripts/desktop.php check | tee check.json
+            LOU_DESKTOP_UPDATES="$RUNNER_TEMP/lou-core" portable/lou-php.exe -n portable/php-scripts/desktop.php core | tee core.json
+            grep -q '"ok":true' check.json && grep -q '"ok":true' core.json
+            (cd portable && 7z a -tzip "../dist/$n-portable.zip" . > /dev/null)
+            echo "$main" > dist/windows-exe.txt
+          fi
+          ls -la dist
 
       - name: Rust tests (secrets broker)
         if: startsWith(matrix.os, 'ubuntu')
@@ -202,8 +255,64 @@ jobs:
           name: lou-desktop-${{ matrix.name }}
           if-no-files-found: error
           path: |
-            src-tauri/target/release/bundle/nsis/*.exe
-            src-tauri/target/release/bundle/dmg/*.dmg
-            src-tauri/target/release/bundle/appimage/*.AppImage
-            src-tauri/target/release/bundle/deb/*.deb
+            dist/
             timings.json
+
+  release:
+    name: release
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write   # the tag, the release and the Scoop manifest on main
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Is this a release?
+        id: check
+        run: |
+          version=$(php php/release.php version)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if ! php php/release.php notes "$version" > /dev/null; then
+            echo "::notice::CHANGELOG.md has no ## $version section: no release"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          elif gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$version" > /dev/null 2>&1; then
+            echo "::notice::v$version is released already"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/download-artifact@v4
+        if: steps.check.outputs.release == 'true'
+        with:
+          pattern: lou-desktop-*
+          path: artifacts
+
+      - name: Publish the release
+        if: steps.check.outputs.release == 'true'
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          mkdir -p files
+          cp artifacts/*/dist/Lou-Desktop_* files/
+          cp artifacts/lou-desktop-windows-x64/dist/windows-exe.txt files/
+          php php/release.php files files out
+          gh release create "v$VERSION" files/Lou-Desktop_* out/latest.json out/lou-desktop.json out/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Lou Desktop $VERSION" --notes-file out/notes.md
+
+      - name: Scoop manifest (bucket/lou-desktop.json on main)
+        if: steps.check.outputs.release == 'true'
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          path=bucket/lou-desktop.json
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/contents/$path?ref=main" --jq .sha 2>/dev/null || true)
+          args=(-X PUT "repos/$GITHUB_REPOSITORY/contents/$path" -f branch=main
+            -f message="Scoop manifest for Lou Desktop $VERSION [skip ci]" -f content="$(base64 -w0 out/lou-desktop.json)")
+          if [ -n "$sha" ]; then args+=(-f sha="$sha"); fi
+          gh api "${args[@]}" --jq .commit.sha
