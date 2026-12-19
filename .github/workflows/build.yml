@@ -64,16 +64,34 @@ jobs:
           key: php-${{ matrix.name }}-${{ hashFiles('php-build/craft.yml') }}
 
       - name: Build static PHP
-        if: steps.php-cache.outputs.cache-hit != 'true'
+        if: steps.php-cache.outputs.cache-hit != 'true' && !startsWith(matrix.os, 'windows')
         working-directory: php-build
+        env:
+          GITHUB_TOKEN: ${{ github.token }}   # spc looks up library releases on GitHub; anonymous calls hit the rate limit
         run: |
-          curl -fsSL -o "spc$EXE" "https://dl.static-php.dev/static-php-cli/spc-bin/nightly/${{ matrix.spc }}"
-          chmod +x "spc$EXE"
+          curl -fsSL -o spc "https://dl.static-php.dev/static-php-cli/spc-bin/nightly/${{ matrix.spc }}"
+          chmod +x spc
           start=$(date +%s)
-          "./spc$EXE" craft --debug
+          ./spc craft --debug
           echo "PHP_BUILD_SECONDS=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
           mkdir -p out
-          cp "buildroot/bin/php$EXE" "out/php$EXE"
+          cp buildroot/bin/php out/php
+
+      # Windows: PowerShell, so spc gets Windows' own tar (Git Bash's tar can't read D:\ paths)
+      - name: Build static PHP (Windows)
+        if: steps.php-cache.outputs.cache-hit != 'true' && startsWith(matrix.os, 'windows')
+        working-directory: php-build
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          curl.exe -fsSL -o spc.exe "https://dl.static-php.dev/static-php-cli/spc-bin/nightly/${{ matrix.spc }}"
+          $start = Get-Date
+          .\spc.exe craft --debug
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "PHP_BUILD_SECONDS=$([int]((Get-Date) - $start).TotalSeconds)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item buildroot\bin\php.exe out\php.exe
 
       - name: Ad-hoc sign PHP (macOS)
         if: startsWith(matrix.os, 'macos')
