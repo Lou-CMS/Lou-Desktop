@@ -1,0 +1,67 @@
+# Lou Desktop
+
+Edit a [Lou](https://github.com/Lou-CMS/Lou) site on your own computer and export it as plain static files for any
+web host. No PHP hosting, no install of PHP: the app ships its own.
+
+**Status: phase 1 spike.** It opens a `.lou` file in its own window with Lou's admin, saves it back, and exports a
+static zip. Deploy targets, the desktop profile in Lou core (no login screen, server-only screens hidden), the
+keychain, updates and signing come in later phases.
+
+## How it works
+
+```
+Tauri window (system webview)  ──http──▶  bundled static PHP, php -S 127.0.0.1:<random port>
+                                           php/router.php → Lou's admin (Lou core in lou/)
+```
+
+- **One window per site, one PHP server per window.** The window title is `<Site name> - Lou Desktop`.
+- **`.lou` file** = a zip of `site/` (exactly what server Lou uses) and `.lou/` (the app's state for the site: its id
+  for now). `.lou.zip` holds the same and opens the same way; a zip with `site/` one folder down (GitHub's
+  "Download ZIP" of a client repository) opens too.
+- **Working copy.** Opening unpacks `site/` and `.lou/` into the app's data folder (`sites/<hash of the path>/`),
+  laid out like a server install (`var/` for drafts, history and caches, `public/` for the local build). Save
+  (Ctrl/Cmd+S) and closing the window pack it back: written next to the file first, then swapped in. If saving
+  fails, the window stays open.
+- **Local server security.** Only `Host: 127.0.0.1:<port>` is accepted (DNS rebinding), and every request needs a
+  per-launch key, which the window's first address turns into an HttpOnly, SameSite=Strict cookie. Lou's own CSRF
+  checks stay. The site windows get no access to the app's commands (Tauri capabilities); links to other sites open
+  in your browser.
+- **Export** (Ctrl/Cmd+E) builds the site into a temporary folder and zips it without Lou's endpoint folder and
+  without any `.php` file.
+
+## Repository
+
+| Folder | What |
+|---|---|
+| `src-tauri/` | The shell (Rust, Tauri 2): windows, menu, dialogs, file association, starting PHP |
+| `ui/` | The start window (new site, open, recent sites): plain HTML/CSS/JS |
+| `php/` | Lou Desktop's PHP: `desktop.php` (open, save, export, new), `router.php` (local server), tests |
+| `php-build/craft.yml` | The static PHP recipe for [static-php-cli](https://static-php.dev) |
+| `lou/` | Lou core, pinned as a submodule (a release tag) |
+
+## Develop
+
+Needs Rust (stable), the Tauri CLI (`cargo install tauri-cli --version "^2" --locked`), PHP 8.3+ on your PATH for
+development, and on Linux the WebKitGTK packages (`libwebkit2gtk-4.1-dev` and friends, see the workflow).
+
+```sh
+git submodule update --init
+php php/tests/run.php                       # PHP tests (add --json --bench=500 for timings)
+mkdir -p src-tauri/binaries
+cp "$(command -v php)" src-tauri/binaries/lou-php-$(rustc -vV | sed -n 's/host: //p')   # dev stand-in for the static PHP
+cd src-tauri && cargo tauri dev -- -- "/path/to/My site.lou"
+```
+
+Debug builds use your system PHP with its `php.ini`; release builds run the bundled static PHP with `-n`.
+The CI workflow builds the static PHP, runs the tests with it on every platform, and builds the installers
+(Windows NSIS, macOS `.app`/`.dmg` for Apple Silicon and Intel, Linux AppImage and `.deb`). Timings and sizes are
+in each run's summary.
+
+## Unsigned builds
+
+macOS: the first time, System Settings → Privacy & Security → Open Anyway (or
+`xattr -dr com.apple.quarantine "/Applications/Lou Desktop.app"`). Windows: SmartScreen → More info → Run anyway.
+
+## License
+
+MIT, see [LICENSE](LICENSE). Lou core is MIT; PHPMailer in Lou's `vendor-bundled/` is LGPL-2.1.

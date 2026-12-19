@@ -1,0 +1,562 @@
+//! Lou Desktop: a thin shell around Lou's admin.
+//!
+//! The start window (ui/) lists recent sites. Each opened site gets its own window and its own PHP process:
+//! the `.lou` file is unpacked into a working copy in the app's data folder, PHP serves the admin on
+//! 127.0.0.1 with a per-launch key, and closing the window packs the working copy back into the file.
+//! All CMS logic stays in PHP (php/ and Lou core in lou/).
+
+mod php;
+
+use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Child;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::Instant;
+
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+
+use php::Php;
+
+const START: &str = "start";
+const TITLE_SUFFIX: &str = " - Lou Desktop";
+
+/// One open site window.
+struct Site {
+    file: PathBuf,
+    work: PathBuf,
+    server: Child,
+    name: String,
+}
+
+#[derive(Default)]
+struct Sites {
+    open: Mutex<HashMap<String, Site>>,
+    next: Mutex<u32>,
+    /// set while Quit saves every open site, so the final exit isn't stopped again
+    quitting: AtomicBool,
+}
+
+fn php(app: &AppHandle) -> Result<Php, String> {
+    let res = app.path().resource_dir().map_err(|e| e.to_string())?;
+    // `cargo tauri dev`: resources aren't copied, use the repository's folders
+    if !res.join("php-scripts").join("desktop.php").is_file() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
+        let mut p = Php::locate(&res)?;
+        p.scripts = repo.join("php");
+        p.core = repo.join("lou");
+        return Ok(p);
+    }
+    Php::locate(&res)
+}
+
+fn data_dir(app: &AppHandle) -> PathBuf {
+    app.path().app_data_dir().expect("app data folder")
+}
+
+/// The working copy of a site file: keyed by the file's full path, so the same file opens the same copy
+/// (with its drafts, history and caches) next time.
+fn work_dir(app: &AppHandle, file: &Path) -> PathBuf {
+    let hash = Sha256::digest(file.to_string_lossy().as_bytes());
+    let id: String = hash.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    data_dir(app).join("sites").join(id)
+}
+
+/// One line per event in <app data>/measurements.jsonl: start times, save and export speed (phase 1 spike).
+fn measure(app: &AppHandle, what: &str, data: Value) {
+    let dir = data_dir(app);
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("measurements.jsonl")) {
+        let _ = writeln!(f, "{}", json!({ "event": what, "os": std::env::consts::OS, "arch": std::env::consts::ARCH, "data": data }));
+    }
+}
+
+fn error(app: &AppHandle, title: &str, message: &str) {
+    app.dialog().message(message).title(title).kind(MessageDialogKind::Error).show(|_| {});
+}
+
+// ---------------------------------------------------------------- recent sites
+
+fn recent_file(app: &AppHandle) -> PathBuf {
+    data_dir(app).join("recent.json")
+}
+
+fn recent(app: &AppHandle) -> Vec<Value> {
+    std::fs::read_to_string(recent_file(app))
+        .ok()
+        .and_then(|s| serde_json::from_str::<Vec<Value>>(&s).ok())
+        .unwrap_or_default()
+}
+
+fn remember(app: &AppHandle, file: &Path, name: &str) {
+    let path = file.to_string_lossy().to_string();
+    let mut list: Vec<Value> = recent(app).into_iter().filter(|v| v["path"].as_str() != Some(&path)).collect();
+    list.insert(0, json!({ "path": path, "name": name }));
+    list.truncate(10);
+    let _ = std::fs::create_dir_all(data_dir(app));
+    let _ = std::fs::write(recent_file(app), serde_json::to_string_pretty(&list).unwrap_or_default());
+}
+
+// ---------------------------------------------------------------- opening, saving, closing
+
+fn is_site_file(p: &Path) -> bool {
+    let n = p.to_string_lossy().to_lowercase();
+    n.ends_with(".lou") || n.ends_with(".lou.zip")
+}
+
+/// Open a site file in its own window, or focus the window that already has it.
+fn open_site(app: &AppHandle, file: &Path) -> Result<(), String> {
+    let t = Instant::now();
+    let file = std::fs::canonicalize(file).map_err(|e| format!("Cannot open {}: {e}", file.display()))?;
+    let sites = app.state::<Sites>();
+    if let Some(label) = sites.open.lock().unwrap().iter().find(|(_, s)| s.file == file).map(|(l, _)| l.clone()) {
+        if let Some(w) = app.get_webview_window(&label) {
+            let _ = w.unminimize();
+            let _ = w.set_focus();
+        }
+        return Ok(());
+    }
+    let php = php(app)?;
+    let work = work_dir(app, &file);
+    let opened = php.run(&[OsStr::new("open"), file.as_os_str(), work.as_os_str()])?;
+    let name = opened["name"].as_str().unwrap_or("Untitled site").to_string();
+    let admin = opened["admin"].as_str().unwrap_or("/_lou/admin.php").to_string();
+    let key = php::new_key();
+    let (server, port, server_ms) = php.serve(&work, &key)?;
+
+    let label = {
+        let mut n = sites.next.lock().unwrap();
+        *n += 1;
+        format!("site-{n}")
+    };
+    let url = format!("http://127.0.0.1:{port}{admin}?lou-desktop-key={key}");
+    let origin = format!("http://127.0.0.1:{port}");
+    let (nav_app, nav_origin, new_app, new_origin) = (app.clone(), origin.clone(), app.clone(), origin.clone());
+    let window = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url.parse().map_err(|e| format!("{e}"))?))
+        .title(format!("{name}{TITLE_SUFFIX}"))
+        // the window stays on its own local server; links to anywhere else open in the person's browser
+        .on_navigation(move |u| {
+            if same_origin(u, &nav_origin) {
+                return true;
+            }
+            open_outside(&nav_app, u);
+            false
+        })
+        // "View the live site" and other new-tab links to the local site open a second window (same cookies)
+        .on_new_window(move |u, _| {
+            if same_origin(&u, &new_origin) {
+                tauri::webview::NewWindowResponse::Allow
+            } else {
+                open_outside(&new_app, &u);
+                tauri::webview::NewWindowResponse::Deny
+            }
+        })
+        .inner_size(1280.0, 860.0)
+        .min_inner_size(720.0, 480.0)
+        .build();
+    let window = match window {
+        Ok(w) => w,
+        Err(e) => {
+            let mut server = server;
+            let _ = server.kill();
+            return Err(format!("Cannot open a window: {e}"));
+        }
+    };
+    sites.open.lock().unwrap().insert(label.clone(), Site { file: file.clone(), work, server, name: name.clone() });
+    remember(app, &file, &name);
+    let _ = app.emit("recent-changed", ());
+    on_close(&window);
+    measure(app, "open", json!({ "total_ms": t.elapsed().as_millis(), "server_ms": server_ms, "first_build": opened["built"], "port": port }));
+    // the start window has done its job once a site is open
+    if let Some(start) = app.get_webview_window(START) {
+        let _ = start.close();
+    }
+    Ok(())
+}
+
+fn same_origin(u: &tauri::Url, origin: &str) -> bool {
+    u.origin().ascii_serialization() == origin
+}
+
+/// http(s) and mailto links go to the person's own browser or mail app; anything else is ignored.
+fn open_outside(app: &AppHandle, u: &tauri::Url) {
+    use tauri_plugin_opener::OpenerExt;
+    if matches!(u.scheme(), "http" | "https" | "mailto") {
+        let _ = app.opener().open_url(u.as_str(), None::<&str>);
+    }
+}
+
+/// Pack the working copy back into the site file, and update the window title from the site's name.
+fn save_site(app: &AppHandle, label: &str) -> Result<Value, String> {
+    let (file, work) = {
+        let sites = app.state::<Sites>();
+        let open = sites.open.lock().unwrap();
+        let s = open.get(label).ok_or("This window has no site.")?;
+        (s.file.clone(), s.work.clone())
+    };
+    let php = php(app)?;
+    let saved = php.run(&[OsStr::new("save"), work.as_os_str(), file.as_os_str()])?;
+    if let Ok(info) = php.run(&[OsStr::new("info"), work.as_os_str()]) {
+        let name = info["name"].as_str().unwrap_or("Untitled site").to_string();
+        if let Some(w) = app.get_webview_window(label) {
+            let _ = w.set_title(&format!("{name}{TITLE_SUFFIX}"));
+        }
+        remember(app, &file, &name);
+        if let Some(s) = app.state::<Sites>().open.lock().unwrap().get_mut(label) {
+            s.name = name;
+        }
+    }
+    measure(app, "save", saved.clone());
+    Ok(saved)
+}
+
+/// Closing a site window saves the file first. If that fails, the window stays open and says why.
+fn on_close(window: &WebviewWindow) {
+    let app = window.app_handle().clone();
+    let label = window.label().to_string();
+    let w = window.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            let (app, label, w) = (app.clone(), label.clone(), w.clone());
+            std::thread::spawn(move || match save_site(&app, &label) {
+                Ok(_) => {
+                    if let Some(mut s) = app.state::<Sites>().open.lock().unwrap().remove(&label) {
+                        let _ = s.server.kill();
+                        let _ = s.server.wait();
+                    }
+                    // the start window comes back first, or closing the last window would quit the app
+                    if app.state::<Sites>().open.lock().unwrap().is_empty() {
+                        show_start(&app);
+                    }
+                    let _ = w.destroy();
+                }
+                Err(e) => error(&app, "The site was not saved", &format!("{e}\n\nThe window stays open, so nothing is lost.")),
+            });
+        }
+    });
+}
+
+fn show_start(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window(START) {
+        let _ = w.set_focus();
+        return;
+    }
+    let _ = WebviewWindowBuilder::new(app, START, WebviewUrl::App("index.html".into()))
+        .title("Lou Desktop")
+        .inner_size(720.0, 560.0)
+        .resizable(true)
+        .build();
+}
+
+/// The site window in front, if the window in front is one.
+fn focused_site(app: &AppHandle) -> Option<String> {
+    let open = app.state::<Sites>();
+    let open = open.open.lock().unwrap();
+    app.webview_windows()
+        .into_iter()
+        .find(|(l, w)| open.contains_key(l) && w.is_focused().unwrap_or(false))
+        .map(|(l, _)| l)
+}
+
+// ---------------------------------------------------------------- dialogs (never on the main thread)
+
+fn pick_and_open(app: AppHandle) {
+    std::thread::spawn(move || {
+        let picked = app
+            .dialog()
+            .file()
+            .set_title("Open a site")
+            .add_filter("Lou site", &["lou", "zip"])
+            .blocking_pick_file();
+        if let Some(Ok(path)) = picked.map(|p| p.into_path()) {
+            if let Err(e) = open_site(&app, &path) {
+                error(&app, "The site could not be opened", &e);
+            }
+        }
+    });
+}
+
+fn new_site(app: AppHandle) {
+    std::thread::spawn(move || {
+        let picked = app
+            .dialog()
+            .file()
+            .set_title("Save the new site as")
+            .set_file_name("My site.lou")
+            .add_filter("Lou site", &["lou"])
+            .blocking_save_file();
+        if let Some(Ok(mut path)) = picked.map(|p| p.into_path()) {
+            if !is_site_file(&path) {
+                path.set_extension("lou");
+            }
+            let result = php(&app)
+                .and_then(|p| p.run(&[OsStr::new("new"), path.as_os_str()]))
+                .and_then(|_| open_site(&app, &path));
+            if let Err(e) = result {
+                error(&app, "The site could not be created", &e);
+            }
+        }
+    });
+}
+
+fn export_site(app: AppHandle, label: String) {
+    std::thread::spawn(move || {
+        let (work, name) = match app.state::<Sites>().open.lock().unwrap().get(&label) {
+            Some(s) => (s.work.clone(), s.name.clone()),
+            None => return,
+        };
+        let picked = app
+            .dialog()
+            .file()
+            .set_title("Export the website as a zip")
+            .set_file_name(format!("{name} website.zip"))
+            .add_filter("Zip file", &["zip"])
+            .blocking_save_file();
+        let Some(Ok(path)) = picked.map(|p| p.into_path()) else { return };
+        let result = php(&app).and_then(|p| p.run(&[OsStr::new("export"), work.as_os_str(), path.as_os_str()]));
+        match result {
+            Ok(r) => {
+                measure(&app, "export", r.clone());
+                let bytes = r["bytes"].as_f64().unwrap_or(0.0);
+                let size = if bytes < 1_048_576.0 { format!("{:.0} KB", bytes / 1024.0) } else { format!("{:.1} MB", bytes / 1_048_576.0) };
+                app.dialog()
+                    .message(format!(
+                        "{} pages, {} files, {}.\nBuilt in {} ms, zipped in {} ms.\n\nUpload the contents of the zip to any web host.",
+                        r["pages"], r["files"], size, r["build_ms"], r["zip_ms"]
+                    ))
+                    .title("Website exported")
+                    .show(|_| {});
+            }
+            Err(e) => error(&app, "The website was not exported", &e),
+        }
+    });
+}
+
+// ---------------------------------------------------------------- the start window's commands
+
+#[tauri::command]
+fn recent_sites(app: AppHandle) -> Vec<Value> {
+    recent(&app)
+        .into_iter()
+        .map(|mut v| {
+            let exists = v["path"].as_str().map(|p| Path::new(p).is_file()).unwrap_or(false);
+            v["exists"] = json!(exists);
+            v
+        })
+        .collect()
+}
+
+#[tauri::command]
+fn open_dialog(app: AppHandle) {
+    pick_and_open(app);
+}
+
+#[tauri::command]
+fn new_dialog(app: AppHandle) {
+    new_site(app);
+}
+
+#[tauri::command]
+fn open_recent(app: AppHandle, path: String) -> Result<(), String> {
+    let app2 = app.clone();
+    std::thread::spawn(move || {
+        if let Err(e) = open_site(&app2, Path::new(&path)) {
+            error(&app2, "The site could not be opened", &e);
+        }
+    });
+    Ok(())
+}
+
+// ---------------------------------------------------------------- menu
+
+fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let file = Submenu::with_items(
+        app,
+        "File",
+        true,
+        &[
+            &MenuItem::with_id(app, "new", "New site…", true, Some("CmdOrCtrl+N"))?,
+            &MenuItem::with_id(app, "open", "Open…", true, Some("CmdOrCtrl+O"))?,
+            &PredefinedMenuItem::separator(app)?,
+            &MenuItem::with_id(app, "save", "Save", true, Some("CmdOrCtrl+S"))?,
+            &MenuItem::with_id(app, "export", "Export website as zip…", true, Some("CmdOrCtrl+E"))?,
+            &PredefinedMenuItem::separator(app)?,
+            // own items, not the predefined ones: those are not available on Linux
+            &MenuItem::with_id(app, "close", "Close window", true, Some("CmdOrCtrl+W"))?,
+            #[cfg(not(target_os = "macos"))]
+            &MenuItem::with_id(app, "quit", "Quit", true, Some("CmdOrCtrl+Q"))?,
+        ],
+    )?;
+    // macOS: without an Edit menu, Cmd+C / Cmd+V / Cmd+Z don't reach the editor
+    let edit = Submenu::with_items(
+        app,
+        "Edit",
+        true,
+        &[
+            &PredefinedMenuItem::undo(app, None)?,
+            &PredefinedMenuItem::redo(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::cut(app, None)?,
+            &PredefinedMenuItem::copy(app, None)?,
+            &PredefinedMenuItem::paste(app, None)?,
+            &PredefinedMenuItem::select_all(app, None)?,
+        ],
+    )?;
+    let view = Submenu::with_items(app, "View", true, &[&MenuItem::with_id(app, "reload", "Reload", true, Some("CmdOrCtrl+R"))?])?;
+    #[cfg(target_os = "macos")]
+    {
+        let about = Submenu::with_items(
+            app,
+            "Lou Desktop",
+            true,
+            &[
+                &PredefinedMenuItem::about(app, None, None)?,
+                &PredefinedMenuItem::separator(app)?,
+                &PredefinedMenuItem::hide(app, None)?,
+                &PredefinedMenuItem::quit(app, None)?,
+            ],
+        )?;
+        return Menu::with_items(app, &[&about, &file, &edit, &view]);
+    }
+    #[allow(unreachable_code)]
+    Menu::with_items(app, &[&file, &edit, &view])
+}
+
+fn on_menu(app: &AppHandle, id: &str) {
+    match id {
+        "new" => new_site(app.clone()),
+        "open" => pick_and_open(app.clone()),
+        "save" | "export" => {
+            let Some(label) = focused_site(app) else {
+                error(app, "No site in front", "Open a site first, then use this from its window.");
+                return;
+            };
+            if id == "export" {
+                export_site(app.clone(), label);
+            } else {
+                let app = app.clone();
+                std::thread::spawn(move || {
+                    if let Err(e) = save_site(&app, &label) {
+                        error(&app, "The site was not saved", &e);
+                    }
+                });
+            }
+        }
+        "close" => {
+            if let Some(w) = app.webview_windows().into_values().find(|w| w.is_focused().unwrap_or(false)) {
+                let _ = w.close();
+            }
+        }
+        "quit" => app.exit(0),
+        "reload" => {
+            if let Some(label) = focused_site(app) {
+                if let Some(w) = app.get_webview_window(&label) {
+                    let _ = w.eval("location.reload()");
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Site files named on the command line (Windows and Linux "Open with", and a second launch).
+fn files_in(args: &[String], cwd: &Path) -> Vec<PathBuf> {
+    args.iter()
+        .skip(1)
+        .map(PathBuf::from)
+        .filter(|p| is_site_file(p))
+        .map(|p| if p.is_absolute() { p } else { cwd.join(p) })
+        .collect()
+}
+
+fn open_all(app: &AppHandle, files: Vec<PathBuf>) {
+    for f in files {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = open_site(&app, &f) {
+                error(&app, "The site could not be opened", &e);
+            }
+        });
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let app = tauri::Builder::default()
+        // a second launch (double-clicking another .lou file) hands its files to this one and quits
+        .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+            let files = files_in(&args, Path::new(&cwd));
+            if files.is_empty() {
+                show_start(app);
+            } else {
+                open_all(app, files);
+            }
+        }))
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .manage(Sites::default())
+        .invoke_handler(tauri::generate_handler![recent_sites, open_dialog, new_dialog, open_recent])
+        .setup(|app| {
+            let handle = app.handle().clone();
+            app.set_menu(menu(&handle)?)?;
+            app.on_menu_event(|app, e| on_menu(app, e.id().as_ref()));
+            let cwd = std::env::current_dir().unwrap_or_default();
+            let files = files_in(&std::env::args().collect::<Vec<_>>(), &cwd);
+            if files.is_empty() {
+                show_start(&handle);
+            } else {
+                open_all(&handle, files);
+            }
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building Lou Desktop");
+
+    app.run(|app, event| match event {
+        // macOS hands double-clicked files to the running app as an event, not as arguments
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        RunEvent::Opened { urls } => {
+            let files = urls.into_iter().filter_map(|u| u.to_file_path().ok()).filter(|p| is_site_file(p)).collect();
+            open_all(app, files);
+        }
+        // Quit (Cmd+Q, File → Quit) saves every open site first, like closing each window would
+        RunEvent::ExitRequested { api, .. } => {
+            let sites = app.state::<Sites>();
+            if sites.quitting.load(Ordering::SeqCst) || sites.open.lock().unwrap().is_empty() {
+                return;
+            }
+            api.prevent_exit();
+            sites.quitting.store(true, Ordering::SeqCst);
+            let app = app.clone();
+            std::thread::spawn(move || {
+                let labels: Vec<String> = app.state::<Sites>().open.lock().unwrap().keys().cloned().collect();
+                let mut failed = Vec::new();
+                for label in labels {
+                    if let Err(e) = save_site(&app, &label) {
+                        failed.push(e);
+                    }
+                }
+                if failed.is_empty() {
+                    app.exit(0);
+                } else {
+                    app.state::<Sites>().quitting.store(false, Ordering::SeqCst);
+                    error(&app, "Not every site was saved", &format!("{}\n\nLou Desktop stays open, so nothing is lost.", failed.join("\n")));
+                }
+            });
+        }
+        RunEvent::Exit => {
+            // windows save themselves on close; this only stops PHP servers left over (e.g. after Quit)
+            for (_, mut s) in app.state::<Sites>().open.lock().unwrap().drain() {
+                let _ = s.server.kill();
+            }
+        }
+        _ => {}
+    });
+}

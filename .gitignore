@@ -1,0 +1,13 @@
+# Rust / Tauri
+/src-tauri/target/
+/src-tauri/gen/
+# the static PHP: built by CI (php-build/craft.yml), copied here before `cargo tauri build`
+/src-tauri/binaries/
+/php-build/out/
+/php-build/buildroot/
+/php-build/downloads/
+/php-build/source/
+/php-build/pkgroot/
+/php-build/log/
+/php-build/spc
+/php-build/spc.exe

@@ -1,0 +1,285 @@
+<?php
+
+declare(strict_types=1);
+
+/*
+ * Lou Desktop's PHP tests: php php/tests/run.php
+ * Unit checks first, then a smoke test that runs the real local server (php -S with router.php) against a new
+ * site, the way the app does. CI runs this with the static PHP of each platform and adds the timings it prints
+ * (--json) to the job summary.
+ */
+
+use LouDesktop\Export;
+use LouDesktop\Files;
+use LouDesktop\Gate;
+use LouDesktop\SiteFile;
+use LouDesktop\SiteState;
+use LouDesktop\StaticFiles;
+use LouDesktop\WorkingCopy;
+
+require dirname(__DIR__) . '/autoload.php';
+
+$failed = 0;
+$passed = 0;
+$timings = [];
+function check(bool $ok, string $what): void
+{
+    global $failed, $passed;
+    $ok ? $passed++ : $failed++;
+    if (!$ok) {
+        fwrite(STDERR, "FAIL  $what\n");
+    }
+}
+function throws(callable $fn, string $what): void
+{
+    try {
+        $fn();
+        check(false, "$what (no exception)");
+    } catch (\Throwable) {
+        check(true, $what);
+    }
+}
+function ms(int $since): int
+{
+    return intdiv(hrtime(true) - $since, 1_000_000);
+}
+
+$tmp = sys_get_temp_dir() . '/lou-desktop-test-' . bin2hex(random_bytes(4));
+Files::ensureDir($tmp);
+
+try {
+    // ---------------------------------------------------------------- Gate
+    $key = str_repeat('k', 64);
+    $gate = new Gate($key, 4000);
+    check($gate->check('127.0.0.1:4000', '/x', [], [])['status'] === 403, 'gate: no key is refused');
+    check($gate->check('127.0.0.1:4000', '/x', [], [Gate::COOKIE => 'nope'])['status'] === 403, 'gate: wrong cookie is refused');
+    check($gate->check('127.0.0.1:4000', '/x', [], [Gate::COOKIE => $key]) === null, 'gate: right cookie passes');
+    check($gate->check('localhost:4000', '/x', [], [Gate::COOKIE => $key])['status'] === 403, 'gate: other Host (DNS rebinding) is refused');
+    check($gate->check('127.0.0.1:4001', '/x', [], [Gate::COOKIE => $key])['status'] === 403, 'gate: other port is refused');
+    $r = $gate->check('127.0.0.1:4000', '/a', [Gate::PARAM => $key, 'r' => 'pages'], []);
+    check($r['status'] === 303 && $r['headers']['Location'] === '/a?r=pages', 'gate: key in the address sets the cookie and redirects without it');
+    check(str_contains($r['headers']['Set-Cookie'], 'HttpOnly') && str_contains($r['headers']['Set-Cookie'], 'SameSite=Strict'), 'gate: cookie is HttpOnly + Strict');
+    check($gate->check('127.0.0.1:4000', '/a', [Gate::PARAM => 'wrong'], [])['status'] === 403, 'gate: wrong key in the address is refused');
+    throws(static fn () => new Gate('short', 1), 'gate: short key is refused');
+
+    // ---------------------------------------------------------------- paths
+    foreach (['site/a.json', 'site/a b/c.png', '.lou/site.json'] as $p) {
+        check(SiteFile::safePath($p), "safePath allows $p");
+    }
+    foreach (['', '/etc/passwd', 'site/../x', 'site/./x', 'site//x', 'C:/x', "site/a\0", 'site\\x', '..'] as $p) {
+        check(!SiteFile::safePath($p), 'safePath refuses ' . json_encode($p));
+    }
+    check(Export::serverOnly('_lou/admin.php', '_lou') && Export::serverOnly('_lou', '_lou') && Export::serverOnly('x/a.PHP', '_lou'), 'export leaves out server files');
+    check(!Export::serverOnly('_lou-like/index.html', '_lou') && !Export::serverOnly('index.html', '_lou'), 'export keeps site files');
+
+    // ---------------------------------------------------------------- .lou files
+    $file = "$tmp/Example site.lou";
+    $t = hrtime(true);
+    SiteFile::create(LOU_DESKTOP_CORE . '/site', $file);
+    $timings['new_ms'] = ms($t);
+    check(is_file($file), 'new: writes a .lou file');
+    throws(static fn () => SiteFile::create(LOU_DESKTOP_CORE . '/site', $file), 'new: never overwrites');
+
+    $work = "$tmp/work";
+    $t = hrtime(true);
+    SiteFile::open($file, $work);
+    $info = (new WorkingCopy($work))->prepare();
+    $timings['open_first_ms'] = ms($t);
+    check(is_file("$work/site/config.php") && is_file("$work/public/index.html"), 'open: unpacks and builds');
+    check($info['admin'] !== '' && $info['name'] !== '' && $info['built'] === true, 'open: reports name and admin path');
+    $id = SiteState::load($work)->id;
+    check($info['id'] === $id, 'open: keeps the site id from .lou/site.json');
+
+    // a zip with site/ one folder down (GitHub "Download ZIP") and junk around it
+    $nested = "$tmp/nested.lou.zip";
+    $z = new ZipArchive();
+    $z->open($nested, ZipArchive::CREATE);
+    foreach (Files::listFiles("$work/site") as $rel) {
+        $z->addFile("$work/site/$rel", "repo-main/site/$rel");
+    }
+    $z->addFromString('repo-main/README.md', 'not part of the site');
+    $z->close();
+    SiteFile::open($nested, "$tmp/work2");
+    check(is_file("$tmp/work2/site/config.php") && !is_file("$tmp/work2/README.md"), 'open: finds site/ one folder down, ignores the rest');
+
+    $evil = "$tmp/evil.lou";
+    $z = new ZipArchive();
+    $z->open($evil, ZipArchive::CREATE);
+    $z->addFromString('site/config.php', '<?php return [];');
+    $z->addFromString('site/../../escape.txt', 'x');
+    $z->close();
+    throws(static fn () => SiteFile::open($evil, "$tmp/work3"), 'open: refuses a path that leaves the folder');
+    check(!is_file("$tmp/escape.txt") && !is_file(dirname($tmp) . '/escape.txt'), 'open: nothing written outside');
+    file_put_contents("$tmp/notzip.lou", 'hello');
+    throws(static fn () => SiteFile::open("$tmp/notzip.lou", "$tmp/work4"), 'open: refuses a file that is not a zip');
+
+    // ---------------------------------------------------------------- the local server, as the app runs it
+    $port = (static function (): int {
+        $s = stream_socket_server('tcp://127.0.0.1:0');
+        $name = stream_socket_get_name($s, false);
+        fclose($s);
+        return (int) substr((string) strrchr((string) $name, ':'), 1);
+    })();
+    $key = bin2hex(random_bytes(32));
+    $t = hrtime(true);
+    Files::ensureDir("$work/var/desktop-docroot");
+    $env = getenv() + ['LOU_DESKTOP_SITE' => $work, 'LOU_DESKTOP_KEY' => $key, 'LOU_DESKTOP_PORT' => (string) $port, 'LOU_DESKTOP_CORE' => LOU_DESKTOP_CORE];
+    $ini = php_ini_loaded_file() === false ? ['-n'] : [];
+    $proc = proc_open(array_merge([PHP_BINARY], $ini, ['-d', 'display_errors=0', '-S', "127.0.0.1:$port", '-t', "$work/var/desktop-docroot", dirname(__DIR__) . '/router.php']),
+        [0 => ['file', PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null', 'r'], 1 => ['file', "$tmp/server.log", 'a'], 2 => ['file', "$tmp/server.log", 'a']], $pipes, $work, $env);
+    $up = false;
+    for ($i = 0; $i < 300 && !$up; $i++) {
+        $c = @stream_socket_client("tcp://127.0.0.1:$port", $errno, $errstr, 0.2);
+        $up = $c !== false;
+        $up ? fclose($c) : usleep(20_000);
+    }
+    $timings['server_start_ms'] = ms($t);
+    check($up, 'server: starts');
+
+    /** @return array{status: int, headers: array<string, string>, cookies: array<string, string>, body: string, ms: int} */
+    $http = static function (string $method, string $path, array $headers = [], string $body = '') use ($port): array {
+        $t = hrtime(true);
+        $s = stream_socket_client("tcp://127.0.0.1:$port", $errno, $errstr, 10);
+        $headers += ['Host' => "127.0.0.1:$port", 'Connection' => 'close'];
+        if ($body !== '') {
+            $headers += ['Content-Type' => 'application/x-www-form-urlencoded', 'Content-Length' => (string) strlen($body)];
+        }
+        $req = "$method $path HTTP/1.1\r\n";
+        foreach ($headers as $k => $v) {
+            $req .= "$k: $v\r\n";
+        }
+        fwrite($s, "$req\r\n$body");
+        $raw = stream_get_contents($s);
+        fclose($s);
+        [$head, $content] = explode("\r\n\r\n", (string) $raw, 2) + [1 => ''];
+        $lines = explode("\r\n", $head);
+        $status = (int) (explode(' ', $lines[0])[1] ?? 0);
+        $h = [];
+        $cookies = [];
+        foreach (array_slice($lines, 1) as $l) {
+            [$k, $v] = array_map('trim', explode(':', $l, 2)) + [1 => ''];
+            $h[strtolower($k)] = $v;
+            if (strtolower($k) === 'set-cookie' && preg_match('/^([^=]+)=([^;]*)/', $v, $m)) {
+                $cookies[$m[1]] = $m[2];
+            }
+        }
+        return ['status' => $status, 'headers' => $h, 'cookies' => $cookies, 'body' => $content, 'ms' => ms($t)];
+    };
+
+    $admin = $info['admin'];
+    check($http('GET', $admin)['status'] === 403, 'server: refuses a request without the key');
+    check($http('GET', "$admin?" . Gate::PARAM . "=$key", ['Host' => "evil.example:$port"])['status'] === 403, 'server: refuses another Host');
+    $first = $http('GET', "$admin?" . Gate::PARAM . "=$key");
+    check($first['status'] === 303 && isset($first['cookies'][Gate::COOKIE]), 'server: the key becomes a cookie');
+    $jar = [Gate::COOKIE => $first['cookies'][Gate::COOKIE] ?? ''];
+    $cookie = static function () use (&$jar): array {
+        return ['Cookie' => implode('; ', array_map(static fn ($k, $v) => "$k=$v", array_keys($jar), $jar))];
+    };
+
+    $dash = $http('GET', $admin, $cookie());
+    $jar += $dash['cookies'];
+    $timings['admin_first_ms'] = $dash['ms'];
+    check($dash['status'] === 200 && str_contains($dash['body'], WorkingCopy::USER) && !str_contains($dash['body'], 'name="password"'), 'server: admin opens signed in, no login form');
+    $pages = $http('GET', "$admin?r=pages", $cookie());
+    $timings['admin_pages_ms'] = $pages['ms'];
+    check($pages['status'] === 200, 'server: Pages screen');
+    $home = $http('GET', '/', $cookie());
+    check($home['status'] === 200 && str_contains($home['headers']['content-type'] ?? '', 'text/html'), 'server: serves the local build');
+    check($http('GET', '/' . trim((string) (new WorkingCopy($work))->app()->config['endpoint_dir'], '/') . '/mcp.php', $cookie())['status'] === 404, 'server: no MCP endpoint');
+    check($http('GET', '/../site/config.php', $cookie())['status'] === 404, 'server: no way out of public/');
+    check($http('GET', '/nope/', $cookie())['status'] === 404, 'server: missing page is a 404');
+
+    // a rebuild of the local site from the dashboard, a real POST through Lou's CSRF check
+    preg_match('/data-csrf="([^"]+)"/', $dash['body'], $m);
+    check(isset($m[1]), 'server: the admin has a CSRF token');
+    $before = filemtime("$work/public/index.html");
+    sleep(1);
+    $rebuild = $http('POST', "$admin?r=rebuild", $cookie() + ['Origin' => "http://127.0.0.1:$port"], '_csrf=' . rawurlencode($m[1] ?? ''));
+    $timings['admin_rebuild_ms'] = $rebuild['ms'];
+    clearstatcache();
+    check(in_array($rebuild['status'], [200, 303], true) && filemtime("$work/public/index.html") > $before, 'server: Rebuild from the dashboard builds the site');
+    $noCsrf = $http('POST', "$admin?r=rebuild", $cookie(), '_csrf=wrong');
+    check($noCsrf['status'] >= 400, 'server: Lou\'s CSRF check still applies');
+
+    proc_terminate($proc);
+    proc_close($proc);
+
+    // ---------------------------------------------------------------- save, reopen, export
+    foreach (glob("$work/site/content/strings/*.json") ?: [] as $f) {
+        $strings = json_decode((string) file_get_contents($f), true);
+        $strings['desktop_test'] = 'saved';
+        file_put_contents($f, json_encode($strings, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+    }
+    $t = hrtime(true);
+    SiteFile::save($work, $file);
+    $timings['save_ms'] = ms($t);
+    Files::removeDir($work . '/site');
+    $t = hrtime(true);
+    SiteFile::open($file, $work);
+    (new WorkingCopy($work))->prepare();
+    $timings['open_again_ms'] = ms($t);
+    check(str_contains((string) file_get_contents("$work/site/content/strings/en.json"), 'desktop_test'), 'save: changes survive save and reopen');
+    check(SiteState::load($work)->id === $id, 'save: the site id travels with the file');
+
+    $out = "$tmp/export.zip";
+    $r = Export::zip(new WorkingCopy($work), $out);
+    $timings['export_build_ms'] = $r['build_ms'];
+    $timings['export_zip_ms'] = $r['zip_ms'];
+    $z = new ZipArchive();
+    $z->open($out);
+    $names = [];
+    for ($i = 0; $i < $z->numFiles; $i++) {
+        $names[] = (string) $z->getNameIndex($i);
+    }
+    $z->close();
+    check(in_array('index.html', $names, true) && in_array('404.html', $names, true), 'export: has the pages');
+    check(array_filter($names, static fn ($n) => str_ends_with($n, '.php')) === [], 'export: no PHP files');
+    check(!is_dir("$work/var/desktop-export-x") && glob("$work/var/desktop-export-*") === [], 'export: temp build removed');
+
+    // ---------------------------------------------------------------- static files
+    $sf = new StaticFiles("$work/public");
+    check($sf->resolve('/') !== null && str_ends_with((string) $sf->resolve('/'), '/index.html'), 'static: folder → index.html');
+    check($sf->resolve('/%2e%2e/site/config.php') === null, 'static: encoded .. stays inside');
+    check(StaticFiles::type('a.WOFF2') === 'font/woff2', 'static: content types');
+
+    // ---------------------------------------------------------------- build speed on a bigger site (--bench=N pages)
+    $bench = 0;
+    foreach ($argv as $a) {
+        if (preg_match('/^--bench=(\d+)$/', $a, $bm)) {
+            $bench = (int) $bm[1];
+        }
+    }
+    if ($bench > 0) {
+        $big = "$tmp/big";
+        SiteFile::open($file, $big);
+        foreach (glob("$big/site/content/pages/about/*.json") ?: [] as $src) {
+            $page = json_decode((string) file_get_contents($src), true);
+            for ($i = 1; $i <= $bench; $i++) {
+                $copy = $page;
+                $copy['slug'] = $page['slug'] . "-$i";
+                $copy['title'] = $page['title'] . " $i";
+                unset($copy['menu_label']);
+                $copy['fields']['body'] = str_repeat($page['fields']['body'] ?? '<p>Text</p>', 20);
+                Files::ensureDir("$big/site/content/pages/bench-$i");
+                file_put_contents("$big/site/content/pages/bench-$i/" . basename($src), json_encode($copy, JSON_UNESCAPED_UNICODE));
+            }
+        }
+        $r = Export::zip(new WorkingCopy($big), "$tmp/big.zip");
+        $timings['bench_pages'] = $r['pages'];
+        $timings['bench_build_ms'] = $r['build_ms'];
+        $timings['bench_zip_ms'] = $r['zip_ms'];
+        $timings['bench_zip_bytes'] = $r['bytes'];
+        $t = hrtime(true);
+        SiteFile::save($big, "$tmp/big.lou");
+        $timings['bench_save_ms'] = ms($t);
+        check($r['pages'] >= $bench, 'bench: every page built');
+    }
+} finally {
+    Files::removeDir($tmp);
+}
+
+echo "$passed passed, $failed failed\n";
+if (in_array('--json', $argv, true)) {
+    echo json_encode(['php' => PHP_VERSION, 'os' => PHP_OS_FAMILY, 'arch' => php_uname('m'), 'timings' => $timings]) . "\n";
+}
+exit($failed === 0 ? 0 : 1);
