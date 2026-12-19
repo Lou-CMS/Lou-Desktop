@@ -14,7 +14,7 @@ use Lou\Http\HttpClient;
  * The branch gets a .nojekyll file (else GitHub's Jekyll would drop folders starting with "_", such as Lou's _lou/)
  * and, for a site address of its own, a CNAME file with that host.
  */
-final class GitHubPagesTransport implements Transport
+final class GitHubPagesTransport implements CommitsAtClose
 {
     public const API = 'https://api.github.com';
 

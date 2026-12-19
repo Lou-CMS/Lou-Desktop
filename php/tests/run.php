@@ -12,10 +12,14 @@ declare(strict_types=1);
 use Lou\Http\HttpClient;
 use Lou\Setup\Release;
 use LouDesktop\CoreUpdates;
+use LouDesktop\Deploy\Blake3;
+use LouDesktop\Deploy\CloudflarePagesTransport;
 use LouDesktop\Deploy\Deployer;
 use LouDesktop\Deploy\DeployException;
 use LouDesktop\Deploy\FolderTransport;
 use LouDesktop\Deploy\FtpTransport;
+use LouDesktop\Deploy\GitLabPagesTransport;
+use LouDesktop\Deploy\NetlifyTransport;
 use LouDesktop\Deploy\RemotePath;
 use LouDesktop\Deploy\SftpTransport;
 use LouDesktop\Deploy\Transport;
@@ -257,6 +261,7 @@ try {
         /** @var array<string, array{tree: string, parents: list<string>}> */ public array $commits = [];
         /** @var array<string, string> */ public array $refs = [];
         public int $calls = 0;
+        public int $failCommits = 0;
         public string $token = '';
         public function request(string $method, string $url, array $headers = [], ?string $body = null): array
         {
@@ -291,6 +296,10 @@ try {
                 return $j(201, ['sha' => $sha]);
             }
             if ($method === 'POST' && $path === '/git/commits') {
+                if ($this->failCommits > 0) {
+                    $this->failCommits--;
+                    return $j(500, ['message' => 'Server Error']);
+                }
                 $sha = sha1('commit ' . json_encode($b) . count($this->commits));
                 $this->commits[$sha] = ['tree' => $b['tree'], 'parents' => $b['parents']];
                 return $j(201, ['sha' => $sha]);
@@ -332,7 +341,270 @@ try {
     rmdir("$work/site/assets/extra");
     $ghDeployer->run($gid);
     check(!isset($gh->files('gh-pages')['assets/extra/new.txt']) && count($gh->files('gh-pages')) === $g1['files'] + 2, 'github: a removed file is removed from the branch');
+    // a publish that stops before GitHub's commit sends the same files again next time
+    file_put_contents("$work/site/assets/retry.txt", 'retry me');
+    $gh->failCommits = 1;
+    throws(static fn () => $ghDeployer->run($gid), 'github: a failed commit stops the publish');
+    check(!isset(($targets->manifest($gid)['files'] ?? [])['assets/retry.txt']), 'github: files not committed are not counted as sent');
+    $ghDeployer->run($gid);
+    check(($gh->files('gh-pages')['assets/retry.txt'] ?? '') === 'retry me', 'github: the next publish sends them');
+    unlink("$work/site/assets/retry.txt");
     $targets->delete($gid, $sec);
+
+    $noSleep = static function (float $s): void {
+    };
+
+    // ---------------------------------------------------------------- Netlify (file digest deploys, faked here)
+    check(NetlifyTransport::siteRef('Example-Site') === 'example-site.netlify.app' && NetlifyTransport::siteRef('www.example.org') === 'www.example.org', 'netlify: a bare site name means name.netlify.app');
+    throws(static fn () => $targets->save(null, 'netlify', 'x', ['site' => 'https://app.netlify.com/sites/x', 'token' => 't'], $sec), 'netlify: the site is a name, not a link');
+    $nf = new class implements HttpClient {
+        /** @var array<string, string> sha1 => contents */ public array $store = [];
+        /** @var array<string, array{state: string, files: array<string, string>, required: list<string>}> */ public array $deploys = [];
+        /** @var array<string, string> path => contents of the live deploy */ public array $live = [];
+        public int $puts = 0;
+        public string $token = '';
+        public function request(string $method, string $url, array $headers = [], ?string $body = null): array
+        {
+            $this->token = (string) ($headers['Authorization'] ?? '');
+            $path = substr($url, strlen(NetlifyTransport::API));
+            $j = static fn (int $s, array $d): array => ['status' => $s, 'body' => (string) json_encode($d)];
+            if ($method === 'GET' && $path === '/sites/example-site.netlify.app') {
+                return $j(200, ['id' => 'site-1', 'name' => 'example-site']);
+            }
+            if ($method === 'POST' && $path === '/sites/site-1/deploys') {
+                $b = json_decode((string) $body, true);
+                $id = 'd' . (count($this->deploys) + 1);
+                $required = array_values(array_unique(array_filter($b['files'], fn (string $sha): bool => !isset($this->store[$sha]))));
+                $this->deploys[$id] = ['state' => 'preparing', 'files' => $b['files'], 'required' => $required];
+                return $j(200, ['id' => $id, 'state' => 'preparing', 'required' => []]);
+            }
+            if ($method === 'PUT' && preg_match('#^/deploys/(\w+)/files/(.+)$#', $path, $m)) {
+                $d = $this->deploys[$m[1]];
+                $p = '/' . rawurldecode($m[2]);
+                if (($d['files'][$p] ?? null) !== sha1((string) $body) || ($headers['Content-Type'] ?? '') !== 'application/octet-stream') {
+                    return $j(422, ['message' => "unexpected $p"]);
+                }
+                $this->puts++;
+                $this->store[sha1((string) $body)] = (string) $body;
+                return $j(200, []);
+            }
+            if ($method === 'GET' && preg_match('#^/deploys/(\w+)$#', $path, $m)) {
+                $d = &$this->deploys[$m[1]];
+                if ($d['state'] === 'preparing') {
+                    $d['state'] = 'prepared';
+                } elseif (array_diff($d['required'], array_keys($this->store)) === []) {
+                    $d['state'] = 'ready';
+                    $this->live = array_map(fn (string $sha): string => $this->store[$sha], $d['files']);
+                }
+                return $j(200, ['id' => $m[1], 'state' => $d['state'], 'required' => $d['required']]);
+            }
+            if ($method === 'POST' && str_ends_with($path, '/cancel')) {
+                return $j(200, []);
+            }
+            return $j(404, ['message' => "no $method $path"]);
+        }
+    };
+    $nid = $targets->save(null, 'netlify', 'Netlify', ['site' => 'example-site', 'token' => 'nfp_secret'], $sec);
+    $nfDeployer = new Deployer($copy, $sec, static fn (array $t, Secrets $s): Transport => Deployer::transport($t, $s, null, '', $nf, $noSleep));
+    $n1 = $nfDeployer->run($nid);
+    check($nf->token === 'Bearer nfp_secret' && count($nf->live) === $n1['files'] && ($nf->live['/index.html'] ?? '') !== '', 'netlify: the first publish is a deploy with every file');
+    check($n1['sent'] === count(array_unique(array_keys($nf->store))) && $n1['sent'] <= $n1['files'], 'netlify: files with the same contents are uploaded once');
+    Files::ensureDir("$work/site/assets/extra");
+    file_put_contents("$work/site/assets/extra/new.txt", 'netlify new');
+    $before = $nf->puts;
+    $n2 = $nfDeployer->run($nid);
+    check($n2['sent'] === 1 && $nf->puts === $before + 1 && ($nf->live['/assets/extra/new.txt'] ?? '') === 'netlify new', 'netlify: a change uploads only that file');
+    unlink("$work/site/assets/extra/new.txt");
+    rmdir("$work/site/assets/extra");
+    $n3 = $nfDeployer->run($nid);
+    check(!isset($nf->live['/assets/extra/new.txt']) && $n3['removed'] === 1 && $n3['sent'] === 0, 'netlify: a removed file is not in the next deploy');
+    check(count($nf->deploys) === 3, 'netlify: each publish is a deploy of its own (rollback stays possible)');
+    $targets->delete($nid, $sec);
+
+    // ---------------------------------------------------------------- Cloudflare Pages (Direct Upload, faked here)
+    check(CloudflarePagesTransport::hash('hello', 'a/b.txt') === substr(Blake3::hex(base64_encode('hello') . 'txt'), 0, 32), 'cloudflare: the file hash is BLAKE3 of base64 plus the extension');
+    check(Blake3::hex('') === 'af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262' && Blake3::hex('abc') === '6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85', 'cloudflare: BLAKE3 matches the reference values');
+    throws(static fn () => $targets->save(null, 'cloudflare', 'x', ['account' => 'nope', 'project' => 'example-site', 'token' => 't'], $sec), 'cloudflare: the account ID is checked');
+    $cf = new class implements HttpClient {
+        /** @var array<string, string> hash => contents */ public array $store = [];
+        public bool $project = false;
+        public int $jwts = 0;
+        public bool $expire = false;
+        public int $uploads = 0;
+        /** @var list<array{manifest: array<string, string>, branch: string}> */ public array $deployments = [];
+        public function request(string $method, string $url, array $headers = [], ?string $body = null): array
+        {
+            $path = substr($url, strlen(CloudflarePagesTransport::API));
+            $auth = (string) ($headers['Authorization'] ?? '');
+            $j = static fn (int $s, mixed $r): array => ['status' => $s, 'body' => (string) json_encode(['success' => $s < 300, 'errors' => $s < 300 ? [] : [['code' => 1, 'message' => (string) $r]], 'result' => $r])];
+            $acc = '/accounts/0123456789abcdef0123456789abcdef/pages/projects';
+            if (str_starts_with($path, $acc) && $auth !== 'Bearer cf_token') {
+                return $j(403, 'Authentication error');
+            }
+            if ($method === 'GET' && $path === "$acc/example-site") {
+                return $this->project ? $j(200, ['name' => 'example-site']) : $j(404, 'Project not found');
+            }
+            if ($method === 'POST' && $path === $acc) {
+                $this->project = json_decode((string) $body, true)['name'] === 'example-site';
+                return $j(200, ['name' => 'example-site']);
+            }
+            if ($method === 'GET' && $path === "$acc/example-site/upload-token") {
+                return $j(200, ['jwt' => 'jwt-' . ++$this->jwts]);
+            }
+            if (str_starts_with($path, '/pages/assets/')) {
+                if ($auth !== 'Bearer jwt-' . $this->jwts || $this->expire) {
+                    $this->expire = false;
+                    return $j(401, 'Expired JWT');
+                }
+                $b = json_decode((string) $body, true);
+                if ($path === '/pages/assets/check-missing') {
+                    return $j(200, array_values(array_filter($b['hashes'], fn (string $h): bool => !isset($this->store[$h]))));
+                }
+                if ($path === '/pages/assets/upload') {
+                    foreach ($b as $f) {
+                        $this->store[$f['key']] = base64_decode($f['value']);
+                        $this->uploads++;
+                    }
+                    return $j(200, null);
+                }
+                if ($path === '/pages/assets/upsert-hashes') {
+                    return $j(200, null);
+                }
+            }
+            if ($method === 'POST' && $path === "$acc/example-site/deployments") {
+                preg_match('/^multipart\/form-data; boundary=(.+)$/', (string) ($headers['Content-Type'] ?? ''), $m);
+                $fields = [];
+                foreach (explode('--' . $m[1], (string) $body) as $part) {
+                    if (preg_match('/name="(\w+)"\r\n\r\n(.*)\r\n$/s', $part, $f)) {
+                        $fields[$f[1]] = $f[2];
+                    }
+                }
+                $manifest = json_decode($fields['manifest'], true);
+                foreach ($manifest as $h) {
+                    if (!isset($this->store[$h])) {
+                        return $j(400, "missing $h");
+                    }
+                }
+                $this->deployments[] = ['manifest' => $manifest, 'branch' => $fields['branch'] ?? ''];
+                return $j(200, ['id' => 'dep']);
+            }
+            return $j(404, "no $method $path");
+        }
+        /** @return array<string, string> */
+        public function live(): array
+        {
+            return array_map(fn (string $h): string => $this->store[$h], end($this->deployments)['manifest']);
+        }
+    };
+    $cid = $targets->save(null, 'cloudflare', 'Cloudflare', ['account' => '0123456789ABCDEF0123456789abcdef', 'project' => 'example-site', 'branch' => '', 'token' => 'cf_token'], $sec);
+    $cfDeployer = new Deployer($copy, $sec, static fn (array $t, Secrets $s): Transport => Deployer::transport($t, $s, null, '', $cf, $noSleep));
+    $c1 = $cfDeployer->run($cid);
+    $live = $cf->live();
+    check($cf->project && count($live) === $c1['files'] && str_contains($live['/index.html'] ?? '', '<html'), 'cloudflare: the project is made and the first deployment has every file');
+    check($cf->deployments[0]['branch'] === '' && $c1['sent'] === $cf->uploads, 'cloudflare: the live branch, and only missing files are uploaded');
+    Files::ensureDir("$work/site/assets/extra");
+    file_put_contents("$work/site/assets/extra/new.txt", 'cloudflare new');
+    $cf->expire = true;
+    $before = $cf->uploads;
+    $c2 = $cfDeployer->run($cid);
+    check($c2['sent'] === 1 && $cf->uploads === $before + 1 && ($cf->live()['/assets/extra/new.txt'] ?? '') === 'cloudflare new', 'cloudflare: a change uploads only that file');
+    check($cf->jwts === 3, 'cloudflare: an expired upload key is fetched again');
+    unlink("$work/site/assets/extra/new.txt");
+    rmdir("$work/site/assets/extra");
+    $cfDeployer->run($cid);
+    check(!isset($cf->live()['/assets/extra/new.txt']) && count($cf->deployments) === 3, 'cloudflare: a removed file is not in the next deployment');
+    $targets->delete($cid, $sec);
+
+    // ---------------------------------------------------------------- GitLab Pages (REST commits, faked here)
+    throws(static fn () => $targets->save(null, 'gitlab', 'x', ['project' => 'site', 'token' => 't'], $sec), 'gitlab: the project is group/name');
+    throws(static fn () => $targets->save(null, 'gitlab', 'x', ['project' => 'acme/site', 'url' => 'http://gitlab.example.com', 'token' => 't'], $sec), 'gitlab: only https addresses');
+    $gl = new class implements HttpClient {
+        /** @var array<string, string> path => contents on main */ public array $files = ['README.md' => 'hello'];
+        /** @var list<array{message: string, actions: int}> */ public array $commits = [];
+        public int $pipelines = 0;
+        public string $token = '';
+        public function request(string $method, string $url, array $headers = [], ?string $body = null): array
+        {
+            $this->token = (string) ($headers['PRIVATE-TOKEN'] ?? '');
+            $prefix = 'https://gitlab.example.com/api/v4/projects/acme%2Fsite';
+            $j = static fn (int $s, array $d): array => ['status' => $s, 'body' => (string) json_encode($d)];
+            if (!str_starts_with($url, $prefix)) {
+                return $j(404, ['message' => '404 Project Not Found']);
+            }
+            $path = substr($url, strlen($prefix));
+            parse_str((string) parse_url($path, PHP_URL_QUERY), $q);
+            $path = (string) parse_url($path, PHP_URL_PATH);
+            if ($method === 'GET' && $path === '') {
+                return $j(200, ['default_branch' => 'main']);
+            }
+            if ($method === 'GET' && $path === '/repository/branches/main') {
+                return $j(200, ['commit' => ['message' => end($this->commits)['message'] ?? 'Initial commit']]);
+            }
+            if ($method === 'GET' && $path === '/repository/tree') {
+                $items = [];
+                foreach ($this->files as $p => $c) {
+                    if (str_starts_with($p, $q['path'] . '/')) {
+                        $items[] = ['id' => GitLabPagesTransport::blobId($c), 'path' => $p, 'type' => 'blob'];
+                    }
+                }
+                return $j(200, array_slice($items, ((int) $q['page'] - 1) * (int) $q['per_page'], (int) $q['per_page']));
+            }
+            if ($method === 'GET' && $path === '/repository/files/.gitlab-ci.yml/raw') {
+                return isset($this->files['.gitlab-ci.yml']) ? ['status' => 200, 'body' => $this->files['.gitlab-ci.yml']] : $j(404, ['message' => '404 File Not Found']);
+            }
+            if ($method === 'POST' && $path === '/repository/commits') {
+                $b = json_decode((string) $body, true);
+                foreach ($b['actions'] as $a) {
+                    $exists = isset($this->files[$a['file_path']]);
+                    if ($exists === ($a['action'] === 'create')) {
+                        return $j(400, ['message' => "A file with this name already exists or doesn't: {$a['file_path']}"]);
+                    }
+                    if ($a['action'] === 'delete') {
+                        unset($this->files[$a['file_path']]);
+                    } else {
+                        $this->files[$a['file_path']] = ($a['encoding'] ?? '') === 'base64' ? base64_decode($a['content']) : $a['content'];
+                    }
+                }
+                $this->commits[] = ['message' => $b['commit_message'], 'actions' => count($b['actions'])];
+                return $j(201, ['id' => sha1((string) $body)]);
+            }
+            if ($method === 'POST' && $path === '/pipeline') {
+                $this->pipelines++;
+                return $j(201, []);
+            }
+            return $j(404, ['message' => "no $method $path"]);
+        }
+    };
+    $lid = $targets->save(null, 'gitlab', 'GitLab', ['project' => 'acme/site', 'url' => 'https://gitlab.example.com/', 'branch' => '', 'token' => 'glpat-secret'], $sec);
+    $glDeployer = new Deployer($copy, $sec, static fn (array $t, Secrets $s): Transport => Deployer::transport($t, $s, null, '', $gl, $noSleep));
+    $l1 = $glDeployer->run($lid);
+    $pub = array_filter($gl->files, static fn (string $p): bool => str_starts_with($p, 'public/'), ARRAY_FILTER_USE_KEY);
+    check($gl->token === 'glpat-secret' && count($pub) === $l1['files'] && isset($pub['public/index.html']) && count($gl->commits) === 1, 'gitlab: the first publish is one commit with every file in public/');
+    check(str_starts_with($gl->files['.gitlab-ci.yml'] ?? '', GitLabPagesTransport::CI_MARK) && str_contains($gl->files['.gitlab-ci.yml'], '$CI_COMMIT_BRANCH == "main"') && $gl->files['README.md'] === 'hello', 'gitlab: a Pages job for the default branch is added, other files are kept');
+    Files::ensureDir("$work/site/assets/extra");
+    file_put_contents("$work/site/assets/extra/new.txt", 'gitlab new');
+    $glDeployer->run($lid);
+    check(count($gl->commits) === 2 && end($gl->commits)['actions'] === 1 && ($gl->files['public/assets/extra/new.txt'] ?? '') === 'gitlab new', 'gitlab: a change is one commit with only that file');
+    unlink("$work/site/assets/extra/new.txt");
+    rmdir("$work/site/assets/extra");
+    $glDeployer->run($lid);
+    check(!isset($gl->files['public/assets/extra/new.txt']), 'gitlab: a removed file is removed from public/');
+    // the manifest is lost (a publish that stopped before it was saved): files already there are not sent again
+    @unlink("$work/.lou/deploys/$lid.json");
+    $commits = count($gl->commits);
+    $glDeployer->run($lid);
+    check(count($gl->commits) === $commits && $gl->pipelines === 0, 'gitlab: files already in the repository are skipped');
+    // the last commit of an earlier publish didn't start the Pages job: this one starts it
+    $gl->commits[] = ['message' => 'Published with Lou Desktop (part 1) [ci skip]', 'actions' => 1];
+    $glDeployer->run($lid);
+    check($gl->pipelines === 1, 'gitlab: the Pages job is started when the files went in without it');
+    // a .gitlab-ci.yml of the owner's own is left alone
+    $gl->files['.gitlab-ci.yml'] = "pages:\n  script: [make]\n";
+    file_put_contents("$work/site/assets/own.txt", 'x');
+    $glDeployer->run($lid);
+    check($gl->files['.gitlab-ci.yml'] === "pages:\n  script: [make]\n" && isset($gl->files['public/assets/own.txt']), 'gitlab: a .gitlab-ci.yml without Lou Desktop\'s mark is kept');
+    unlink("$work/site/assets/own.txt");
+    $targets->delete($lid, $sec);
 
     // ---------------------------------------------------------------- import, resume, recovery (the CLI the app runs)
     $cli = static function (string ...$args): array {

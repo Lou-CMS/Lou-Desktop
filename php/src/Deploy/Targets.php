@@ -47,6 +47,22 @@ final class Targets
             'branch' => ['Branch', 'text', false, 'Leave empty for gh-pages. Each publish is one commit on it.'],
             'token'  => ['Access token', 'secret', true, 'A fine-grained personal access token for this repository only, with Contents: read and write (github.com → Settings → Developer settings).'],
         ]],
+        'gitlab' => ['label' => 'GitLab Pages', 'settings' => [
+            'project' => ['Project', 'text', true, 'group/name, for example acme/example-site. The site goes into its public/ folder, with a small .gitlab-ci.yml that publishes it.'],
+            'branch'  => ['Branch', 'text', false, 'Leave empty for the project\'s default branch.'],
+            'url'     => ['GitLab address', 'text', false, 'Leave empty for gitlab.com. For a GitLab of your own, for example https://gitlab.example.com.'],
+            'token'   => ['Access token', 'secret', true, 'A project access token with the api scope and the Maintainer role (the project\'s Settings → Access tokens).'],
+        ]],
+        'netlify' => ['label' => 'Netlify', 'settings' => [
+            'site'  => ['Site', 'text', true, 'The site\'s name, for example example-site (from example-site.netlify.app). Create the site on Netlify first: Add new site → Deploy manually.'],
+            'token' => ['Access token', 'secret', true, 'A personal access token (Netlify → User settings → Applications → Personal access tokens).'],
+        ]],
+        'cloudflare' => ['label' => 'Cloudflare Pages', 'settings' => [
+            'account' => ['Account ID', 'text', true, 'On the account\'s overview page in the Cloudflare dashboard (32 letters and digits).'],
+            'project' => ['Project name', 'text', true, 'For example example-site (the site is then at example-site.pages.dev). Made for you if it doesn\'t exist yet.'],
+            'branch'  => ['Branch', 'text', false, 'Leave empty to publish the live site. Any other name makes a preview at <name>.<project>.pages.dev.'],
+            'token'   => ['API token', 'secret', true, 'A Cloudflare API token with Account → Cloudflare Pages → Edit (My Profile → API Tokens → Create Token).'],
+        ]],
     ];
 
     /** Settings a target keeps that aren't in its form, and the fields that make them out of date when changed. */
@@ -174,6 +190,22 @@ final class Targets
     {
         ksort($files);
         self::writeJson($this->manifestFile($id), ['at' => gmdate('c'), 'complete' => $complete, 'lou' => \Lou\App::VERSION, 'files' => $files]);
+    }
+
+    /** Where a target sends the site, in a few words for the list (a path, a server, a repository, a project). @param array<string, mixed> $target */
+    public static function where(array $target): string
+    {
+        $s = $target['settings'] ?? [];
+        $str = static fn (string $k): string => is_scalar($s[$k] ?? null) ? (string) $s[$k] : '';
+        return match ($target['type'] ?? '') {
+            'folder', 'zip' => $str('path'),
+            'ftp', 'sftp' => $str('host') . '/' . ltrim($str('folder'), '/'),
+            'github' => $str('repo') . ($str('branch') !== '' ? ' (' . $str('branch') . ')' : ''),
+            'gitlab' => $str('project') . ($str('branch') !== '' ? ' (' . $str('branch') . ')' : ''),
+            'netlify' => NetlifyTransport::siteRef($str('site')),
+            'cloudflare' => $str('project') . '.pages.dev' . ($str('branch') !== '' ? ' (' . $str('branch') . ')' : ''),
+            default => '',
+        };
     }
 
     public static function validId(mixed $id): bool
