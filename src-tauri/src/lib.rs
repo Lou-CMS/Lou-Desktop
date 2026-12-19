@@ -125,6 +125,15 @@ fn open_site(app: &AppHandle, file: &Path) -> Result<(), String> {
     let php = php(app)?;
     let work = work_dir(app, &file);
     let opened = php.run(&[OsStr::new("open"), file.as_os_str(), work.as_os_str()])?;
+    if let Some(dir) = opened["recovered"].as_str() {
+        app.dialog()
+            .message(format!(
+                "This site file was changed somewhere else since you last worked on it here, so it was opened as it is now.\n\nThe changes you had not saved yet are kept in:\n{dir}"
+            ))
+            .title("Unsaved changes kept aside")
+            .kind(MessageDialogKind::Warning)
+            .show(|_| {});
+    }
     let name = opened["name"].as_str().unwrap_or("Untitled site").to_string();
     let admin = opened["admin"].as_str().unwrap_or("/_lou/admin.php").to_string();
     let key = php::new_key();
@@ -273,14 +282,33 @@ fn pick_and_open(app: AppHandle) {
             .dialog()
             .file()
             .set_title("Open a site")
-            .add_filter("Lou site", &["lou", "zip"])
+            .add_filter("Lou site or site backup", &["lou", "zip"])
             .blocking_pick_file();
         if let Some(Ok(path)) = picked.map(|p| p.into_path()) {
-            if let Err(e) = open_site(&app, &path) {
+            let result = if is_site_file(&path) { open_site(&app, &path) } else { import_site(&app, &path) };
+            if let Err(e) = result {
                 error(&app, "The site could not be opened", &e);
             }
         }
     });
+}
+
+/// Any other zip (a server Lou backup, GitHub's "Download ZIP" of a site): saved as a new .lou file first, so the
+/// zip itself is never written to. Blocks: run it off the main thread.
+fn import_site(app: &AppHandle, zip: &Path) -> Result<(), String> {
+    let stem = zip.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "My site".into());
+    let mut dialog = app.dialog().file().set_title("Save the site as").set_file_name(format!("{stem}.lou")).add_filter("Lou site", &["lou"]);
+    if let Some(dir) = zip.parent() {
+        dialog = dialog.set_directory(dir);
+    }
+    let Some(Ok(mut path)) = dialog.blocking_save_file().map(|p| p.into_path()) else {
+        return Ok(());
+    };
+    if !is_site_file(&path) {
+        path.set_extension("lou");
+    }
+    php(app)?.run(&[OsStr::new("import"), zip.as_os_str(), path.as_os_str()])?;
+    open_site(app, &path)
 }
 
 fn new_site(app: AppHandle) {
@@ -480,7 +508,8 @@ fn open_all(app: &AppHandle, files: Vec<PathBuf>) {
     for f in files {
         let app = app.clone();
         std::thread::spawn(move || {
-            if let Err(e) = open_site(&app, &f) {
+            let result = if is_site_file(&f) { open_site(&app, &f) } else { import_site(&app, &f) };
+            if let Err(e) = result {
                 error(&app, "The site could not be opened", &e);
             }
         });

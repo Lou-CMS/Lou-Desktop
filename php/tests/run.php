@@ -111,6 +111,72 @@ try {
     file_put_contents("$tmp/notzip.lou", 'hello');
     throws(static fn () => SiteFile::open("$tmp/notzip.lou", "$tmp/work4"), 'open: refuses a file that is not a zip');
 
+    // ---------------------------------------------------------------- import, resume, recovery (the CLI the app runs)
+    $cli = static function (string ...$args): array {
+        $out = [];
+        exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(dirname(__DIR__) . '/desktop.php') . ' '
+            . implode(' ', array_map('escapeshellarg', $args)) . ' 2>&1', $out);
+        return json_decode((string) end($out), true) ?: ['ok' => false, 'error' => implode("\n", $out)];
+    };
+    // a server Lou backup: site/ plus a database and .env.php, which must stay behind
+    $backup = "$tmp/lou-backup.zip";
+    $z = new ZipArchive();
+    $z->open($backup, ZipArchive::CREATE);
+    foreach (Files::listFiles("$work/site") as $rel) {
+        $z->addFile("$work/site/$rel", "site/$rel");
+    }
+    $z->addFromString('.env.php', "<?php return ['app_key' => 'secret'];");
+    $z->addFromString('lou.sqlite', 'db');
+    $z->addFromString('manifest.json', '{}');
+    $z->close();
+    $backupHash = hash_file('sha256', $backup);
+    $r = $cli('import', $backup, "$tmp/Imported.lou");
+    check(($r['ok'] ?? false) && is_file("$tmp/Imported.lou"), 'import: a backup becomes a new .lou file ' . ($r['error'] ?? ''));
+    check(hash_file('sha256', $backup) === $backupHash, 'import: the backup itself is never written to');
+    $names = [];
+    $z = new ZipArchive();
+    $z->open("$tmp/Imported.lou");
+    for ($i = 0; $i < $z->numFiles; $i++) {
+        $names[] = (string) $z->getNameIndex($i);
+    }
+    $z->close();
+    check(in_array('site/config.php', $names, true) && in_array('.lou/site.json', $names, true), 'import: site/ and a new .lou/');
+    check(!in_array('.env.php', $names, true) && !in_array('lou.sqlite', $names, true), 'import: no secrets or database from the backup');
+    check(!($cli('import', $backup, "$tmp/Imported.lou")['ok'] ?? true), 'import: never overwrites');
+    $locked = "$tmp/locked.zip";
+    $z = new ZipArchive();
+    $z->open($locked, ZipArchive::CREATE);
+    $z->addFromString('site/config.php', '<?php return [];');
+    $canEncrypt = $z->setEncryptionName('site/config.php', ZipArchive::EM_AES_256, 'pw');
+    $z->close();
+    if ($canEncrypt) {   // (a PHP whose libzip has no AES can't make one to test with)
+        $r = $cli('import', $locked, "$tmp/Locked.lou");
+        check(!($r['ok'] ?? true) && str_contains((string) ($r['error'] ?? ''), 'password'), 'import: a password-protected backup gets a clear message');
+    }
+
+    // resume: an unchanged file leaves the working copy alone, so changes after the last save survive a crash
+    $rw = "$tmp/work-resume";
+    $first = $cli('open', "$tmp/Imported.lou", $rw);
+    check(($first['ok'] ?? false) && $first['resumed'] === false, 'resume: first open unpacks ' . ($first['error'] ?? ''));
+    sleep(1);
+    file_put_contents("$rw/site/content/unsaved.txt", 'typed before the crash');
+    $again = $cli('open', "$tmp/Imported.lou", $rw);
+    check($again['resumed'] === true && is_file("$rw/site/content/unsaved.txt"), 'resume: unsaved changes survive reopening');
+    // the file changed elsewhere (another computer, a sync): it wins, and the copy's changes are kept aside
+    sleep(1);
+    copy("$tmp/Imported.lou", "$tmp/Imported.tmp");
+    $z = new ZipArchive();
+    $z->open("$tmp/Imported.tmp");
+    $z->addFromString('site/content/elsewhere.txt', 'saved on another computer');
+    $z->close();
+    rename("$tmp/Imported.tmp", "$tmp/Imported.lou");
+    $changed = $cli('open', "$tmp/Imported.lou", $rw);
+    check($changed['resumed'] === false && is_file("$rw/site/content/elsewhere.txt") && !is_file("$rw/site/content/unsaved.txt"), 'resume: a changed file is unpacked again');
+    check(is_string($changed['recovered']) && is_file($changed['recovered'] . '/site/content/unsaved.txt'), 'resume: the unsaved copy is kept under var/recovered/');
+    // after a save, the same copy resumes again
+    $saved = $cli('save', $rw, "$tmp/Imported.lou");
+    check(($saved['ok'] ?? false) && ($cli('open', "$tmp/Imported.lou", $rw)['resumed'] ?? false) === true, 'resume: after a save');
+
     // ---------------------------------------------------------------- the local server, as the app runs it
     $port = (static function (): int {
         $s = stream_socket_server('tcp://127.0.0.1:0');
