@@ -72,6 +72,8 @@ jobs:
           curl -fsSL -o spc "https://dl.static-php.dev/static-php-cli/spc-bin/nightly/${{ matrix.spc }}"
           chmod +x spc
           start=$(date +%s)
+          # doctor installs the build tools (musl on Linux); its downloads time out now and then, so retry
+          for i in 1 2 3; do ./spc doctor --auto-fix && break; echo "doctor failed, retrying in 30 s"; sleep 30; done
           ./spc craft --debug
           echo "PHP_BUILD_SECONDS=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
           mkdir -p out
