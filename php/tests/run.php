@@ -15,6 +15,7 @@ use LouDesktop\CoreUpdates;
 use LouDesktop\Export;
 use LouDesktop\Files;
 use LouDesktop\Gate;
+use LouDesktop\Secrets;
 use LouDesktop\SiteFile;
 use LouDesktop\SiteState;
 use LouDesktop\StaticFiles;
@@ -179,6 +180,64 @@ try {
     // after a save, the same copy resumes again
     $saved = $cli('save', $rw, "$tmp/Imported.lou");
     check(($saved['ok'] ?? false) && ($cli('open', "$tmp/Imported.lou", $rw)['resumed'] ?? false) === true, 'resume: after a save');
+
+    // ---------------------------------------------------------------- secrets (keychain through the app, else an encrypted file)
+    $siteA = str_repeat('a', 32);
+    $siteB = str_repeat('b', 32);
+    $keychain = [];
+    $tokens = ['tok-a' => $siteA, 'tok-b' => $siteB];
+    // stands in for src-tauri/src/secrets.rs: the token decides the site
+    $fakeBroker = static function (string $token) use (&$keychain, $tokens): callable {
+        return static function (array $req) use (&$keychain, $tokens, $token): array {
+            $account = $tokens[$token] . ':' . $req['name'];
+            if ($req['op'] === 'set') {
+                $keychain[$account] = $req['value'];
+            } elseif ($req['op'] === 'delete') {
+                unset($keychain[$account]);
+            }
+            return ['ok' => true] + ($req['op'] === 'get' ? ['value' => $keychain[$account] ?? null] : []);
+        };
+    };
+    $data = "$tmp/appdata";
+    $a = new Secrets($siteA, $fakeBroker('tok-a'), $data);
+    $a->set('ftp.password', 'hunter2');
+    check($a->get('ftp.password') === 'hunter2' && $a->where() === 'keychain', 'secrets: kept in the keychain when there is one');
+    check(!is_file("$data/secrets/$siteA.json"), 'secrets: no file when the keychain works');
+    check((new Secrets($siteB, $fakeBroker('tok-b'), $data))->get('ftp.password') === null, 'secrets: another site sees nothing');
+    $a->delete('ftp.password');
+    check($a->get('ftp.password') === null, 'secrets: delete');
+    throws(static fn () => $a->get('../x'), 'secrets: names are checked');
+    throws(static fn () => new Secrets('../../x', null, $data), 'secrets: site ids are checked');
+    throws(static fn () => (new Secrets($siteA, static fn (array $r): array => ['ok' => false, 'error' => 'denied'], $data))->get('x'), 'secrets: a refusal is an error, not a silent fallback');
+
+    // no keychain (unavailable, or PHP without the app): the encrypted file in the app data folder
+    $noKeychain = static fn (array $r): array => ['ok' => false, 'unavailable' => true, 'error' => 'no Secret Service'];
+    $f = new Secrets($siteA, $noKeychain, $data);
+    $f->set('netlify.token', 'tok-123-plain');
+    check($f->where() === 'file' && $f->get('netlify.token') === 'tok-123-plain', 'secrets: the fallback file works');
+    $raw = (string) file_get_contents("$data/secrets/$siteA.json");
+    check(!str_contains($raw, 'tok-123-plain') && is_file("$data/secrets/key"), 'secrets: the fallback file is encrypted');
+    check((new Secrets($siteB, null, $data))->get('netlify.token') === null, 'secrets: the fallback file is per site');
+    check($a->get('netlify.token') === 'tok-123-plain', 'secrets: kept in the file meanwhile, still found once the keychain is back');
+    $a->set('netlify.token', 'tok-456');
+    check($keychain["$siteA:netlify.token"] === 'tok-456' && !is_file("$data/secrets/$siteA.json"), 'secrets: saving again moves it into the keychain');
+    throws(static fn () => (new Secrets($siteA, null, null))->set('x', 'y'), 'secrets: nowhere to keep them is an error');
+    check(Secrets::brokerFromEnv() === null, 'secrets: no broker without LOU_DESKTOP_SECRETS');
+
+    // over loopback, the way the app's broker answers (one JSON line each way)
+    $brokerScript = "$tmp/fake-broker.php";
+    file_put_contents($brokerScript, '<?php $s = stream_socket_server("tcp://127.0.0.1:0"); echo explode(":", stream_socket_get_name($s, false))[1], "\n";'
+        . ' $kept = null; for ($i = 0; $i < 2; $i++) { $c = stream_socket_accept($s, 10); $r = json_decode(fgets($c), true);'
+        . ' if ($r["token"] !== str_repeat("c", 64)) { fwrite($c, "{\"ok\":false,\"error\":\"Unknown token.\"}\n"); continue; }'
+        . ' if ($r["op"] === "set") { $kept = $r["value"]; fwrite($c, "{\"ok\":true}\n"); } else { fwrite($c, json_encode(["ok" => true, "value" => $kept]) . "\n"); } fclose($c); }');
+    $bp = proc_open([PHP_BINARY, $brokerScript], [1 => ['pipe', 'w']], $bpipes);
+    $bport = (int) trim((string) fgets($bpipes[1]));
+    putenv('LOU_DESKTOP_SECRETS=' . $bport . ' ' . str_repeat('c', 64));
+    $net = new Secrets($siteA, Secrets::brokerFromEnv(), null);
+    $net->set('sftp.key', "-----BEGIN KEY-----\nline\n");
+    check($net->get('sftp.key') === "-----BEGIN KEY-----\nline\n", 'secrets: through the loopback broker');
+    putenv('LOU_DESKTOP_SECRETS');
+    proc_close($bp);
 
     // ---------------------------------------------------------------- Lou core updates inside the app (CoreUpdates)
     // A test release of the bundled line (x.y.9), signed with a test key, with a newer Forms plugin; GitHub is faked.

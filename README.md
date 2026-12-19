@@ -6,7 +6,7 @@ web host. No PHP hosting, no install of PHP: the app ships its own.
 **Status: phase 3 (app basics).** It opens a `.lou` file in its own window with Lou's admin, saves it back, and exports a
 static zip. The working copy runs in Lou core's desktop profile (`'profile' => 'desktop'` in its `.env.php`): builds
 have no PHP, the admin has no login screen and leaves out what needs a server, and the export is Lou's own static
-export. Lou updates come from Lou's signed releases. Deploy targets, the keychain and app signing come next.
+export. Lou updates come from Lou's signed releases. Secrets go to the OS keychain. Deploy targets and app signing come next.
 
 ## How it works
 
@@ -42,6 +42,15 @@ Tauri window (system webview)  ──http──▶  bundled static PHP, php -S 1
   `release.json`) and unpacked into the app's data folder (`lou-core/<version>/`); `lou-core/current.json` names
   it. The newer of the downloaded and the bundled Lou is used, so an app update with a newer Lou takes over by
   itself. Sites opened afterwards get the plugins that came with that Lou and are rebuilt once.
+
+- **Secrets** (deploy passwords, API tokens) never go into the site or its `.lou` file. They live in the OS
+  keychain (Windows Credential Manager, macOS Keychain, Linux Secret Service). PHP can't reach the keychain
+  itself, so the app runs a small broker on 127.0.0.1 (`src-tauri/src/secrets.rs`) and gives each site
+  window's PHP server its own token, tied to that site's id. A site can only reach its own secrets, and the
+  site windows can't reach the broker at all. Where there is no keychain (a Linux desktop without Secret
+  Service), secrets go to an encrypted file in the app's data folder instead (`secrets/<site id>.json`, sealed
+  with a key in `secrets/key`). PHP side: `LouDesktop\Secrets::forSite($workDir)`. A copy of a `.lou` file
+  keeps the site id, so it shares the secrets.
 
 ## Repository
 

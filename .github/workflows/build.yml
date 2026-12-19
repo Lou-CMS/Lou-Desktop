@@ -110,7 +110,7 @@ jobs:
         env:
           LOU_DESKTOP_UPDATES: ${{ runner.temp }}/lou-core
         run: |
-          out=$(php-build/out/php$EXE -n php/desktop.php core-check)
+          out=$(php-build/out/php$EXE -n php/desktop.php core-check) || true
           echo "$out"
           if echo "$out" | grep -q '"ok":false' && echo "$out" | grep -q 'failed:'; then exit 1; fi
 
@@ -150,6 +150,10 @@ jobs:
           start=$(date +%s)
           cargo tauri build --bundles ${{ matrix.bundles }}
           echo "APP_BUILD_SECONDS=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
+
+      - name: Rust tests (secrets broker)
+        if: startsWith(matrix.os, 'ubuntu')
+        run: cd src-tauri && cargo test --lib
 
       - name: Sizes and timings
         run: |

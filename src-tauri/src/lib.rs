@@ -6,6 +6,7 @@
 //! All CMS logic stays in PHP (php/ and Lou core in lou/).
 
 mod php;
+mod secrets;
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -13,7 +14,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use serde_json::{json, Value};
@@ -33,7 +34,12 @@ struct Site {
     work: PathBuf,
     server: Child,
     name: String,
+    /// this window's token for the secrets broker
+    secrets_token: Option<String>,
 }
+
+/// The secrets broker (secrets.rs), when it could start.
+struct Secrets(Option<Arc<secrets::Broker>>);
 
 #[derive(Default)]
 struct Sites {
@@ -54,6 +60,7 @@ fn php(app: &AppHandle) -> Result<Php, String> {
     }
     // a newer Lou of the same line, downloaded and verified by "Check for updates", wins over the bundled one
     p.updates = data_dir(app).join("lou-core");
+    p.data = data_dir(app);
     Ok(p)
 }
 
@@ -138,7 +145,23 @@ fn open_site(app: &AppHandle, file: &Path) -> Result<(), String> {
     let name = opened["name"].as_str().unwrap_or("Untitled site").to_string();
     let admin = opened["admin"].as_str().unwrap_or("/_lou/admin.php").to_string();
     let key = php::new_key();
-    let (server, port, server_ms) = php.serve(&work, &key)?;
+    // the site's own secrets only: the token is tied to the site id in its .lou/site.json
+    let broker = app.state::<Secrets>().0.clone();
+    let token = match (&broker, opened["id"].as_str()) {
+        (Some(b), Some(id)) => Some(b.token_for(id)),
+        _ => None,
+    };
+    let secrets_env = match (&broker, &token) {
+        (Some(b), Some(t)) => Some(format!("{} {t}", b.port)),
+        _ => None,
+    };
+    let (server, port, server_ms) = match php.serve(&work, &key, secrets_env.as_deref()) {
+        Ok(v) => v,
+        Err(e) => {
+            forget_token(app, &token);
+            return Err(e);
+        }
+    };
 
     let label = {
         let mut n = sites.next.lock().unwrap();
@@ -175,10 +198,11 @@ fn open_site(app: &AppHandle, file: &Path) -> Result<(), String> {
         Err(e) => {
             let mut server = server;
             let _ = server.kill();
+            forget_token(app, &token);
             return Err(format!("Cannot open a window: {e}"));
         }
     };
-    sites.open.lock().unwrap().insert(label.clone(), Site { file: file.clone(), work, server, name: name.clone() });
+    sites.open.lock().unwrap().insert(label.clone(), Site { file: file.clone(), work, server, name: name.clone(), secrets_token: token });
     remember(app, &file, &name);
     let _ = app.emit("recent-changed", ());
     on_close(&window);
@@ -188,6 +212,12 @@ fn open_site(app: &AppHandle, file: &Path) -> Result<(), String> {
         let _ = start.close();
     }
     Ok(())
+}
+
+fn forget_token(app: &AppHandle, token: &Option<String>) {
+    if let (Some(b), Some(t)) = (&app.state::<Secrets>().0, token) {
+        b.forget(t);
+    }
 }
 
 fn same_origin(u: &tauri::Url, origin: &str) -> bool {
@@ -240,6 +270,7 @@ fn on_close(window: &WebviewWindow) {
                     if let Some(mut s) = app.state::<Sites>().open.lock().unwrap().remove(&label) {
                         let _ = s.server.kill();
                         let _ = s.server.wait();
+                        forget_token(&app, &s.secrets_token);
                     }
                     // the start window comes back first, or closing the last window would quit the app
                     if app.state::<Sites>().open.lock().unwrap().is_empty() {
@@ -563,6 +594,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(Sites::default())
+        // without it (no loopback port?) sites still open; PHP then keeps secrets in its encrypted fallback file
+        .manage(Secrets(secrets::Broker::start(Box::new(secrets::Keychain)).ok()))
         .invoke_handler(tauri::generate_handler![recent_sites, open_dialog, new_dialog, open_recent, core_status, core_check, core_update])
         .setup(|app| {
             let handle = app.handle().clone();
