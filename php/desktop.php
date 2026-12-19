@@ -6,7 +6,8 @@ declare(strict_types=1);
  * Lou Desktop's PHP commands. The app (src-tauri) runs them with the bundled PHP; each prints one line of JSON:
  * {"ok": true, ...} or {"ok": false, "error": "message for the person"}.
  *
- *   php desktop.php open <site.lou> <working copy>    unpack and prepare; prints id, name, admin path
+ *   php desktop.php open <site.lou> <working copy>    unpack (or resume the copy) and prepare; prints id, name, admin path
+ *   php desktop.php import <any.zip> <new.lou>        a new .lou from a server Lou backup or a site zip
  *   php desktop.php save <working copy> <site.lou>    pack site/ + .lou/ back into the file
  *   php desktop.php export <working copy> <out.zip>   build and write a static zip
  *   php desktop.php new <site.lou>                    a new site from Lou's starter
@@ -36,11 +37,28 @@ $arg = static fn (int $i): string => $args[$i] ?? throw new \LouDesktop\DesktopE
 try {
     switch ($args[0] ?? '') {
         case 'open':
-            SiteFile::open($arg(1), $arg(2));
-            out(['ok' => true] + (new WorkingCopy($arg(2)))->prepare());
+            $copy = new WorkingCopy($arg(2));
+            $resumed = $copy->canResume($arg(1));
+            $recovered = null;
+            if (!$resumed) {
+                // the file changed since this copy last saw it: it wins, but unsaved changes in the copy are kept aside
+                if (is_file($arg(2) . '/site/config.php') && $copy->unsaved()) {
+                    $recovered = $copy->keepUnsaved();
+                }
+                SiteFile::open($arg(1), $arg(2));
+            }
+            $prepared = $copy->prepare();
+            if (!$resumed) {
+                $copy->markSaved($arg(1));
+            }
+            out(['ok' => true, 'resumed' => $resumed, 'recovered' => $recovered] + $prepared);
+        case 'import':
+            SiteFile::import($arg(1), $arg(2));
+            out(['ok' => true, 'file' => $arg(2)]);
         case 'save':
             $t = hrtime(true);
             $n = SiteFile::save($arg(1), $arg(2));
+            (new WorkingCopy($arg(1)))->markSaved($arg(2));
             out(['ok' => true, 'files' => $n, 'bytes' => (int) filesize($arg(2)), 'ms' => intdiv(hrtime(true) - $t, 1_000_000)]);
         case 'export':
             out(['ok' => true] + Export::zip(new WorkingCopy($arg(1)), $arg(2)));
@@ -56,7 +74,7 @@ try {
             out(['ok' => $missing === [] && function_exists('imagewebp'), 'php' => PHP_VERSION, 'os' => PHP_OS_FAMILY,
                 'missing' => $missing, 'webp' => function_exists('imagewebp'), 'extensions' => get_loaded_extensions()]);
         default:
-            out(['ok' => false, 'error' => 'Usage: php desktop.php open|save|export|new|info|check …']);
+            out(['ok' => false, 'error' => 'Usage: php desktop.php open|import|save|export|new|info|check …']);
     }
 } catch (\Throwable $e) {
     out(['ok' => false, 'error' => $e->getMessage()]);

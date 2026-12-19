@@ -19,6 +19,13 @@ Tauri window (system webview)  ──http──▶  bundled static PHP, php -S 1
 - **`.lou` file** = a zip of `site/` (exactly what server Lou uses) and `.lou/` (the app's state for the site: its id
   for now). `.lou.zip` holds the same and opens the same way; a zip with `site/` one folder down (GitHub's
   "Download ZIP" of a client repository) opens too.
+- **Other zips are imported, never written to.** Opening a server Lou backup or any other zip with a `site/` in it
+  asks where to save a new `.lou` file and opens that. Only `site/` is taken (no database, `.env.php` or history).
+  Backups protected with a password get a message saying to make one without.
+- **Nothing is lost when the app stops.** The working copy remembers which version of the file it came from. If the
+  file hasn't changed since, the next open carries on with the working copy, including changes made after the last
+  save. If the file was changed elsewhere, the file wins and the unsaved changes are moved to
+  `var/recovered/<time>/` in the working copy, with a message saying where.
 - **Working copy.** Opening unpacks `site/` and `.lou/` into the app's data folder (`sites/<hash of the path>/`),
   laid out like a server install (`var/` for drafts, history and caches, `public/` for the local build). Save
   (Ctrl/Cmd+S) and closing the window pack it back: written next to the file first, then swapped in. If saving

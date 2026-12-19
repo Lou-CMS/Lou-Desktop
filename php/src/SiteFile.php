@@ -51,6 +51,9 @@ final class SiteFile
                     if (!in_array($part, self::PARTS, true) || str_ends_with($rel, '/')) {
                         continue;
                     }
+                    if ((int) ($stat['encryption_method'] ?? 0) !== 0) {
+                        throw new DesktopException('This file is protected with a password. In Lou, make a backup without a password (Backups → Create backup) and open that one.');
+                    }
                     if (!self::safePath($rel)) {
                         throw new DesktopException("This file contains an unsafe path: $rel");
                     }
@@ -116,6 +119,27 @@ final class SiteFile
         }
         Files::replace($tmp, $file);
         return $count;
+    }
+
+    /**
+     * A new .lou file from any zip with a site in it (a server Lou backup, GitHub's "Download ZIP" of a site's
+     * repository). Only site/ is taken: a backup's database, .env.php and history stay behind. The new file gets
+     * its own site id, so the zip itself is never written to.
+     */
+    public static function import(string $zip, string $file): void
+    {
+        if (is_file($file)) {
+            throw new DesktopException("$file already exists.");
+        }
+        $work = sys_get_temp_dir() . '/lou-desktop-import-' . bin2hex(random_bytes(4));
+        try {
+            self::open($zip, $work);
+            Files::removeDir("$work/.lou");
+            SiteState::load($work);
+            self::save($work, $file);
+        } finally {
+            Files::removeDir($work);
+        }
     }
 
     /** Write a new .lou file from a site/ folder (a starter, or an existing site folder). */
