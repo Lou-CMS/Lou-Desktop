@@ -20,6 +20,8 @@ pub struct Php {
     pub core: PathBuf,
     /// where newer signed Lou releases are downloaded to (php/src/CoreUpdates.php); empty: bundled Lou only
     pub updates: PathBuf,
+    /// the app's data folder (the fallback for secrets where the OS has no keychain lives there)
+    pub data: PathBuf,
 }
 
 impl Php {
@@ -32,7 +34,7 @@ impl Php {
         if !binary.is_file() {
             return Err(format!("The bundled PHP is missing ({}).", binary.display()));
         }
-        Ok(Php { binary, scripts: resource_dir.join("php-scripts"), core: resource_dir.join("lou"), updates: PathBuf::new() })
+        Ok(Php { binary, scripts: resource_dir.join("php-scripts"), core: resource_dir.join("lou"), updates: PathBuf::new(), data: PathBuf::new() })
     }
 
     fn command(&self) -> Command {
@@ -47,6 +49,9 @@ impl Php {
             .stdin(Stdio::null());
         if !self.updates.as_os_str().is_empty() {
             c.env("LOU_DESKTOP_UPDATES", &self.updates);
+        }
+        if !self.data.as_os_str().is_empty() {
+            c.env("LOU_DESKTOP_DATA", &self.data);
         }
         #[cfg(windows)]
         c.creation_flags(CREATE_NO_WINDOW);
@@ -77,7 +82,8 @@ impl Php {
     }
 
     /// Start the local server of one site window on 127.0.0.1 and wait until it answers.
-    pub fn serve(&self, work: &Path, key: &str) -> Result<(Child, u16, u128), String> {
+    /// `secrets`: "<broker port> <token>" for this site's secrets (secrets.rs), if the broker runs.
+    pub fn serve(&self, work: &Path, key: &str, secrets: Option<&str>) -> Result<(Child, u16, u128), String> {
         let started = Instant::now();
         let port = free_port()?;
         let docroot = work.join("var").join("desktop-docroot");
@@ -97,6 +103,9 @@ impl Php {
             .env("LOU_DESKTOP_PORT", port.to_string())
             .stdout(Stdio::null())
             .stderr(Stdio::from(log));
+        if let Some(s) = secrets {
+            c.env("LOU_DESKTOP_SECRETS", s);
+        }
         // macOS and Linux: a few workers, so a running publish doesn't block the editor (Windows has one)
         #[cfg(not(windows))]
         c.env("PHP_CLI_SERVER_WORKERS", "4");

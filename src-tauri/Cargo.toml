@@ -23,6 +23,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 getrandom = "0.2"
+# OS keychain: Windows Credential Manager, macOS Keychain, Linux Secret Service (zbus, pure Rust, no libdbus)
+keyring = { version = "3.6", features = ["apple-native", "windows-native", "async-secret-service", "tokio", "crypto-rust"] }
 
 [profile.release]
 codegen-units = 1

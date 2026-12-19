@@ -151,6 +151,10 @@ jobs:
           cargo tauri build --bundles ${{ matrix.bundles }}
           echo "APP_BUILD_SECONDS=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
 
+      - name: Rust tests (secrets broker)
+        if: startsWith(matrix.os, 'ubuntu')
+        run: cd src-tauri && cargo test --lib
+
       - name: Sizes and timings
         run: |
           {
