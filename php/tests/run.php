@@ -12,6 +12,10 @@ declare(strict_types=1);
 use Lou\Http\HttpClient;
 use Lou\Setup\Release;
 use LouDesktop\CoreUpdates;
+use LouDesktop\Deploy\Deployer;
+use LouDesktop\Deploy\DeployException;
+use LouDesktop\Deploy\FolderTransport;
+use LouDesktop\Deploy\Transport;
 use LouDesktop\Export;
 use LouDesktop\Files;
 use LouDesktop\Gate;
@@ -114,6 +118,81 @@ try {
     check(!is_file("$tmp/escape.txt") && !is_file(dirname($tmp) . '/escape.txt'), 'open: nothing written outside');
     file_put_contents("$tmp/notzip.lou", 'hello');
     throws(static fn () => SiteFile::open("$tmp/notzip.lou", "$tmp/work4"), 'open: refuses a file that is not a zip');
+
+    // ---------------------------------------------------------------- publishing (deploy engine, folder and zip targets)
+    $siteId = SiteState::load($work)->id;
+    $sec = new Secrets($siteId, null, "$tmp/appdata-deploy");
+    $copy = new WorkingCopy($work);
+    $deployer = new Deployer($copy, $sec);
+    $targets = $deployer->targets();
+    throws(static fn () => $targets->save(null, 'folder', 'x', ['path' => 'relative/dir'], $sec), 'deploy: a folder must be a full path');
+    throws(static fn () => $targets->save(null, 'zip', 'x', ['path' => "$tmp/site.tar"], $sec), 'deploy: a zip target must end in .zip');
+    throws(static fn () => $targets->save(null, 'ftp-nope', 'x', [], $sec), 'deploy: unknown kinds are refused');
+    $out = "$tmp/published";
+    Files::ensureDir($out);
+    file_put_contents("$out/mine.txt", 'not from Lou');
+    $fid = $targets->save(null, 'folder', 'My folder', ['path' => $out], $sec);
+    check(is_file("$work/.lou/targets.json") && !str_contains((string) file_get_contents("$work/.lou/targets.json"), 'password'), 'deploy: targets live in .lou/ (travel with the file)');
+    $r1 = $deployer->run($fid);
+    check($r1['sent'] === $r1['files'] && $r1['files'] > 5 && is_file("$out/index.html"), 'deploy: the first publish sends everything');
+    check(!glob("$out/*.php") && !is_dir("$out/" . trim((string) $copy->app()->config['endpoint_dir'], '/') . '/p'), 'deploy: no PHP, no previews');
+    $m = $targets->manifest($fid);
+    check(($m['complete'] ?? false) === true && count($m['files']) === $r1['files'], 'deploy: the manifest records every file');
+    $r2 = $deployer->run($fid);
+    check($r2['sent'] === 0 && $r2['removed'] === 0 && $r2['unchanged'] === $r1['files'], 'deploy: nothing changed, nothing sent');
+    Files::ensureDir("$work/site/assets/extra");
+    file_put_contents("$work/site/assets/extra/new.txt", 'new file');
+    $r3 = $deployer->run($fid);
+    check($r3['sent'] >= 1 && is_file("$out/assets/extra/new.txt"), 'deploy: a new file is sent ' . json_encode($r3['sent']));
+    unlink("$work/site/assets/extra/new.txt");
+    rmdir("$work/site/assets/extra");
+    $r4 = $deployer->run($fid);
+    check($r4['removed'] >= 1 && !is_file("$out/assets/extra/new.txt") && !is_dir("$out/assets/extra"), 'deploy: a removed file (and its empty folder) goes');
+    check(is_file("$out/mine.txt"), 'deploy: files it did not put there are left alone');
+    // sending stops halfway: what arrived is remembered, the next publish sends the rest
+    unlink("$out/index.html");
+    @unlink($work . '/.lou/deploys/' . $fid . '.json');
+    $n = 0;
+    $flaky = new Deployer($copy, $sec, static function (array $t, Secrets $s) use (&$n): Transport {
+        return new class ((string) $t['settings']['path'], $n) implements Transport {
+            private FolderTransport $f;
+            public function __construct(string $dir, private int &$n) { $this->f = new FolderTransport($dir); }
+            public function open(): void { $this->f->open(); }
+            public function put(string $rel, string $local): void { if (++$this->n > 3) { throw new DeployException('Connection lost.'); } $this->f->put($rel, $local); }
+            public function delete(string $rel): void { $this->f->delete($rel); }
+            public function close(): void {}
+            public function abort(): void {}
+            public function full(): bool { return false; }
+        };
+    });
+    throws(static fn () => $flaky->run($fid), 'deploy: a failure is reported');
+    $st = $deployer->status()->read();
+    check(($st['state'] ?? '') === 'failed' && str_contains((string) $st['error'], 'Connection lost'), 'deploy: the status says why');
+    $m = $targets->manifest($fid);
+    check(($m['complete'] ?? true) === false && count($m['files']) === 3, 'deploy: a broken publish remembers what arrived');
+    $r5 = $deployer->run($fid);
+    check($r5['sent'] === $r1['files'] - 3 && is_file("$out/index.html"), 'deploy: the next publish sends only the rest');
+    // zip
+    $zid = $targets->save(null, 'zip', '', ['path' => "$tmp/site-export.zip"], $sec);
+    $rz = $deployer->run($zid);
+    $z = new ZipArchive();
+    check($z->open("$tmp/site-export.zip") === true && $z->locateName('index.html') !== false && $z->numFiles === $rz['files'], 'deploy: a zip of the whole site');
+    $z->close();
+    check($deployer->run($zid)['sent'] === $rz['files'], 'deploy: a zip is always whole');
+    check($targets->get($zid)['name'] === 'A zip file', 'deploy: an unnamed target is named after its kind');
+    // one at a time
+    $held = new \LouDesktop\Deploy\Status($work);
+    $held->lock();
+    throws(static fn () => $deployer->run($fid), 'deploy: one publish at a time');
+    $held->unlock();
+    foreach (['a/b.html', 'index.html'] as $p) {
+        check(Deployer::safeRel($p), "deploy: safe path $p");
+    }
+    foreach (['../x', 'a/../../x', '/etc/x', 'C:/x', 'a\\b', ''] as $p) {
+        check(!Deployer::safeRel($p), 'deploy: refuses ' . json_encode($p));
+    }
+    $targets->delete($zid, $sec);
+    check($targets->get($zid) === null && $targets->manifest($zid) === null && is_file("$tmp/site-export.zip"), 'deploy: removing a target deletes nothing where it published');
 
     // ---------------------------------------------------------------- import, resume, recovery (the CLI the app runs)
     $cli = static function (string ...$args): array {
@@ -439,6 +518,32 @@ try {
     check(in_array($rebuild['status'], [200, 303], true) && filemtime("$work/public/index.html") > $before, 'server: Rebuild from the dashboard builds the site');
     $noCsrf = $http('POST', "$admin?r=rebuild", $cookie(), '_csrf=wrong');
     check($noCsrf['status'] >= 400, 'server: Lou\'s CSRF check still applies');
+
+    // the Publish screen (Lou Desktop's local plugin) and a publish started from it
+    check(str_contains($dash['body'], 'r=publish'), 'publish: in the admin menu');
+    $pub = $http('GET', "$admin?r=publish", $cookie());
+    check($pub['status'] === 200 && str_contains($pub['body'], 'Publish to the web'), 'publish: the screen opens');
+    $csrfTok = rawurlencode($m[1] ?? '');
+    $origin = ['Origin' => "http://127.0.0.1:$port"];
+    $webOut = "$tmp/published-from-admin";
+    $save = $http('POST', "$admin?r=publish-target", $cookie() + $origin, "_csrf=$csrfTok&type=folder&name=Web&s_path=" . rawurlencode($webOut));
+    check($save['status'] === 303, 'publish: a target is saved from the form ' . $save['status']);
+    $tid = '';
+    foreach ((new \LouDesktop\Deploy\Targets($work))->all() as $tg) {
+        if ($tg['name'] === 'Web') {
+            $tid = $tg['id'];
+        }
+    }
+    $run = $http('POST', "$admin?r=publish-run", $cookie() + $origin, "_csrf=$csrfTok&id=$tid");
+    check($run['status'] === 303 && str_contains($run['headers']['location'] ?? '', 'publish-status'), 'publish: Publish starts it and shows the progress');
+    $state = '';
+    for ($i = 0; $i < 300 && !in_array($state, ['done', 'failed', 'stopped'], true); $i++) {
+        usleep(100_000);
+        $state = (string) ((new \LouDesktop\Deploy\Status($work))->read()['state'] ?? '');
+    }
+    check($state === 'done' && is_file("$webOut/index.html"), 'publish: the background publish finishes ' . json_encode((new \LouDesktop\Deploy\Status($work))->read()));
+    $progress = $http('GET', "$admin?r=publish-status", $cookie());
+    check($progress['status'] === 200 && str_contains($progress['body'], 'Published to Web'), 'publish: the status page says how it went');
 
     proc_terminate($proc);
     proc_close($proc);

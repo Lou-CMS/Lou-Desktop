@@ -1,0 +1,171 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LouDesktop\Deploy;
+
+use Lou\Build\Builder;
+use Lou\Build\StaticExport;
+use Lou\View;
+use LouDesktop\Files;
+use LouDesktop\Secrets;
+use LouDesktop\WorkingCopy;
+
+/**
+ * Publishing a site to a target, the same way for every kind of target:
+ *
+ *  1. build the site into a temporary folder (Lou's live build, then StaticExport's list: no PHP, no admin files),
+ *  2. hash every file and compare with the manifest of the last deploy to this target (.lou/deploys/<id>.json),
+ *  3. send only new and changed files (pictures, styles and scripts first, pages last, so a page never points to
+ *     something not there yet), then remove the files the last deploy sent that are gone now.
+ *
+ * Only files an earlier deploy sent are ever removed. If sending stops halfway, the manifest records what did arrive,
+ * so the next deploy carries on from there. A target that is always written whole (a zip) skips the comparison.
+ */
+final class Deployer
+{
+    /** @var \Closure(array<string, mixed>): Transport */
+    private \Closure $make;
+
+    /** @param (callable(array<string, mixed>, Secrets): Transport)|null $make for tests: builds a target's transport */
+    public function __construct(
+        private readonly WorkingCopy $copy,
+        private readonly Secrets $secrets,
+        ?callable $make = null,
+    ) {
+        $this->make = $make !== null
+            ? fn (array $t): Transport => $make($t, $this->secrets)
+            : fn (array $t): Transport => self::transport($t, $this->secrets);
+    }
+
+    public function targets(): Targets
+    {
+        return new Targets($this->copy->dir);
+    }
+
+    public function status(): Status
+    {
+        return new Status($this->copy->dir);
+    }
+
+    /** A problem with a target's settings (before anything is sent), or null. @param array<string, mixed> $settings */
+    public static function transportProblem(string $type, array $settings): ?string
+    {
+        return match ($type) {
+            'folder' => FolderTransport::check((string) ($settings['path'] ?? '')),
+            'zip'    => ZipTransport::check((string) ($settings['path'] ?? '')),
+            default  => null,
+        };
+    }
+
+    /** @param array<string, mixed> $target */
+    public static function transport(array $target, Secrets $secrets): Transport
+    {
+        $s = $target['settings'];
+        return match ($target['type']) {
+            'folder' => new FolderTransport((string) $s['path']),
+            'zip'    => new ZipTransport((string) $s['path']),
+            default  => throw new DeployException('Unknown kind of target.'),
+        };
+    }
+
+    /**
+     * Publish to one target. Status goes to var/deploy-status.json as it runs.
+     * @return array{target: string, files: int, sent: int, removed: int, unchanged: int, bytes: int, pages: int, ms: int, warnings: list<string>}
+     */
+    public function run(string $id): array
+    {
+        $targets = $this->targets();
+        $target = $targets->get($id);
+        if ($target === null) {
+            throw new DeployException('That target no longer exists.');
+        }
+        $status = $this->status();
+        if (!$status->lock()) {
+            throw new DeployException('This site is being published already.');
+        }
+        $t0 = hrtime(true);
+        $base = ['target' => $id, 'name' => $target['name']];
+        $tmp = $this->copy->app()->varDir . '/desktop-deploy-' . bin2hex(random_bytes(4));
+        try {
+            $status->write($base + ['state' => 'running', 'step' => 'build']);
+            $app = $this->copy->app();
+            $built = (new Builder($app))->build(View::MODE_LIVE, $tmp);
+            $files = [];
+            foreach ((new StaticExport($app))->files($tmp) as $rel) {
+                $files[$rel] = (string) hash_file('sha256', "$tmp/$rel");
+            }
+
+            $transport = ($this->make)($target);
+            $last = $targets->manifest($id)['files'] ?? [];
+            $last = is_array($last) ? array_filter($last, 'is_string') : [];
+            $send = $transport->full() ? array_keys($files) : array_keys(array_filter($files, static fn (string $h, string $rel): bool => ($last[$rel] ?? null) !== $h, ARRAY_FILTER_USE_BOTH));
+            $remove = $transport->full() ? [] : array_values(array_diff(array_keys($last), array_keys($files)));
+            usort($send, static fn (string $a, string $b): int => [self::isPage($a), $a] <=> [self::isPage($b), $b]);
+
+            $done = $transport->full() ? [] : $last;   // what the target holds, as far as we know
+            $total = count($send) + count($remove);
+            $n = 0;
+            $bytes = 0;
+            $status->write($base + ['state' => 'running', 'step' => 'send', 'done' => 0, 'total' => $total]);
+            try {
+                $transport->open();
+                foreach ($send as $rel) {
+                    $transport->put($rel, "$tmp/$rel");
+                    $done[$rel] = $files[$rel];
+                    $bytes += (int) filesize("$tmp/$rel");
+                    $this->progress($status, $base, ++$n, $total, $rel);
+                }
+                foreach ($remove as $rel) {
+                    $transport->delete($rel);
+                    unset($done[$rel]);
+                    $this->progress($status, $base, ++$n, $total, $rel);
+                }
+                $transport->close();
+            } catch (\Throwable $e) {
+                $transport->abort();
+                if (!$transport->full()) {
+                    $targets->saveManifest($id, $done, false);
+                }
+                throw $e;
+            }
+            $targets->saveManifest($id, $files, true);
+            $result = $base + ['files' => count($files), 'sent' => count($send), 'removed' => count($remove),
+                'unchanged' => count($files) - count($send), 'bytes' => $bytes, 'pages' => (int) $built['pages'],
+                'ms' => intdiv(hrtime(true) - $t0, 1_000_000), 'warnings' => array_values($built['warnings'])];
+            $status->write(['state' => 'done'] + $result);
+            return $result;
+        } catch (\Throwable $e) {
+            $message = $e instanceof DeployException ? $e->getMessage() : 'Publishing stopped: ' . $e->getMessage();
+            $status->write($base + ['state' => 'failed', 'error' => $message]);
+            throw $e instanceof DeployException ? $e : new DeployException($message, 0, $e);
+        } finally {
+            Files::removeDir($tmp);
+            $status->unlock();
+        }
+    }
+
+    /** Safe relative path inside a target: no .., no absolute paths, no backslashes. */
+    public static function safeRel(string $rel): bool
+    {
+        return $rel !== '' && !str_starts_with($rel, '/') && !str_contains($rel, '\\') && !str_contains($rel, "\0")
+            && !in_array('..', explode('/', $rel), true) && !preg_match('#^[A-Za-z]:#', $rel);
+    }
+
+    private static function isPage(string $rel): int
+    {
+        return preg_match('/\.html?$/i', $rel) ? 1 : 0;
+    }
+
+    /** @param array<string, mixed> $base */
+    private function progress(Status $status, array $base, int $n, int $total, string $rel): void
+    {
+        // a status write per file would slow a big first deploy down; a few per second is plenty
+        static $last = 0.0;
+        $now = microtime(true);
+        if ($n === $total || $now - $last > 0.25) {
+            $last = $now;
+            $status->write($base + ['state' => 'running', 'step' => 'send', 'done' => $n, 'total' => $total, 'file' => $rel]);
+        }
+    }
+}

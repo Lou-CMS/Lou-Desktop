@@ -1,0 +1,165 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LouDesktop\Deploy;
+
+use LouDesktop\Secrets;
+
+/**
+ * A site's deploy targets: .lou/targets.json in the working copy, so they travel with the .lou file. No secrets in
+ * it: passwords and tokens go to the keychain (Secrets) under "target.<id>.<field>".
+ *
+ * A target: {id, type, name, settings: {…}}. Each type says which settings it has (TYPES) and which of them are
+ * secret.
+ */
+final class Targets
+{
+    /**
+     * type => [label, settings => [field => [label, kind (text|path|secret|bool), required, help]]]
+     * @var array<string, array{label: string, settings: array<string, array{0: string, 1: string, 2: bool, 3?: string}>}>
+     */
+    public const TYPES = [
+        'folder' => ['label' => 'A folder on this computer', 'settings' => [
+            'path' => ['Folder', 'path', true, 'The full path, for example /Users/me/Sites/example or C:\\Sites\\example. Files an earlier publish put there are updated or removed; nothing else in the folder is touched.'],
+        ]],
+        'zip' => ['label' => 'A zip file', 'settings' => [
+            'path' => ['Zip file', 'path', true, 'The full path of the .zip file to write, for example /Users/me/Desktop/example-site.zip. Each publish writes the whole site again.'],
+        ]],
+    ];
+
+    public function __construct(private readonly string $work)
+    {
+    }
+
+    /** @return array<string, array{id: string, type: string, name: string, settings: array<string, mixed>}> by id */
+    public function all(): array
+    {
+        $file = $this->file();
+        $data = is_file($file) ? json_decode((string) file_get_contents($file), true) : null;
+        $out = [];
+        foreach (is_array($data['targets'] ?? null) ? $data['targets'] : [] as $t) {
+            if (is_array($t) && self::validId($t['id'] ?? null) && isset(self::TYPES[$t['type'] ?? ''])) {
+                $out[$t['id']] = ['id' => $t['id'], 'type' => $t['type'], 'name' => (string) ($t['name'] ?? ''),
+                    'settings' => is_array($t['settings'] ?? null) ? $t['settings'] : []];
+            }
+        }
+        return $out;
+    }
+
+    /** @return array{id: string, type: string, name: string, settings: array<string, mixed>}|null */
+    public function get(string $id): ?array
+    {
+        return $this->all()[$id] ?? null;
+    }
+
+    /**
+     * Add or change a target from a form: plain settings into targets.json, secret ones into the keychain (an empty
+     * secret field keeps the one saved before). Returns the target's id.
+     * @param array<string, string> $input
+     */
+    public function save(?string $id, string $type, string $name, array $input, Secrets $secrets): string
+    {
+        if (!isset(self::TYPES[$type])) {
+            throw new DeployException('Unknown kind of target.');
+        }
+        $all = $this->all();
+        if ($id !== null && (!isset($all[$id]) || $all[$id]['type'] !== $type)) {
+            throw new DeployException('That target no longer exists.');
+        }
+        $id ??= bin2hex(random_bytes(6));
+        $settings = [];
+        foreach (self::TYPES[$type]['settings'] as $field => [$label, $kind, $required]) {
+            $value = trim((string) ($input[$field] ?? ''));
+            if ($kind === 'secret') {
+                if ($value !== '') {
+                    $secrets->set("target.$id.$field", $value);
+                } elseif ($required && $secrets->get("target.$id.$field") === null) {
+                    throw new DeployException("$label is needed.");
+                }
+                continue;
+            }
+            if ($kind === 'bool') {
+                $settings[$field] = $value === '1';
+                continue;
+            }
+            if ($required && $value === '') {
+                throw new DeployException("$label is needed.");
+            }
+            $settings[$field] = $value;
+        }
+        $problem = Deployer::transportProblem($type, $settings);
+        if ($problem !== null) {
+            throw new DeployException($problem);
+        }
+        $name = trim($name) !== '' ? trim($name) : self::TYPES[$type]['label'];
+        $all[$id] = ['id' => $id, 'type' => $type, 'name' => mb_substr($name, 0, 80), 'settings' => $settings];
+        $this->write($all);
+        return $id;
+    }
+
+    public function delete(string $id, Secrets $secrets): void
+    {
+        $all = $this->all();
+        $t = $all[$id] ?? null;
+        if ($t === null) {
+            return;
+        }
+        foreach (self::TYPES[$t['type']]['settings'] as $field => [, $kind]) {
+            if ($kind === 'secret') {
+                $secrets->delete("target.$id.$field");
+            }
+        }
+        unset($all[$id]);
+        $this->write($all);
+        @unlink($this->manifestFile($id));
+    }
+
+    /** The last deploy to a target: {at, lou, files: {path: sha256}}, or null before the first one. */
+    public function manifest(string $id): ?array
+    {
+        $file = $this->manifestFile($id);
+        $m = is_file($file) ? json_decode((string) file_get_contents($file), true) : null;
+        return is_array($m) && is_array($m['files'] ?? null) ? $m : null;
+    }
+
+    /** @param array<string, string> $files */
+    public function saveManifest(string $id, array $files, bool $complete): void
+    {
+        ksort($files);
+        self::writeJson($this->manifestFile($id), ['at' => gmdate('c'), 'complete' => $complete, 'lou' => \Lou\App::VERSION, 'files' => $files]);
+    }
+
+    public static function validId(mixed $id): bool
+    {
+        return is_string($id) && (bool) preg_match('/^[a-f0-9]{12}$/', $id);
+    }
+
+    private function file(): string
+    {
+        return "$this->work/.lou/targets.json";
+    }
+
+    private function manifestFile(string $id): string
+    {
+        if (!self::validId($id)) {
+            throw new DeployException('Not a target id.');
+        }
+        return "$this->work/.lou/deploys/$id.json";
+    }
+
+    /** @param array<string, array<string, mixed>> $all */
+    private function write(array $all): void
+    {
+        self::writeJson($this->file(), ['format' => 1, 'targets' => array_values($all)]);
+    }
+
+    /** @param array<string, mixed> $data */
+    private static function writeJson(string $file, array $data): void
+    {
+        \LouDesktop\Files::ensureDir(dirname($file));
+        $tmp = "$file.tmp-" . bin2hex(random_bytes(4));
+        file_put_contents($tmp, json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n");
+        \LouDesktop\Files::replace($tmp, $file);
+    }
+}
