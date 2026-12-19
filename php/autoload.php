@@ -4,14 +4,19 @@ declare(strict_types=1);
 
 /*
  * Loads Lou Desktop's own PHP classes (LouDesktop\…) and Lou core (Lou\…).
- * Lou core is found through LOU_DESKTOP_CORE (set by the app) or the lou/ submodule next to this folder.
+ * The bundled Lou core is LOU_DESKTOP_CORE (set by the app) or the lou/ submodule next to this folder. A newer Lou
+ * downloaded into LOU_DESKTOP_UPDATES (the app's data folder, see CoreUpdates) wins over it.
  */
 
-$core = getenv('LOU_DESKTOP_CORE') ?: dirname(__DIR__) . '/lou';
+require_once __DIR__ . '/src/CoreUpdates.php';
+$bundled = getenv('LOU_DESKTOP_CORE') ?: dirname(__DIR__) . '/lou';
+$updates = (string) getenv('LOU_DESKTOP_UPDATES');
+$core = $updates !== '' ? \LouDesktop\CoreUpdates::pick($bundled, $updates)['path'] : $bundled;
 if (!is_file($core . '/src/autoload.php')) {
     fwrite(STDERR, "Lou core not found at $core\n");
     exit(1);
 }
+define('LOU_DESKTOP_BUNDLED', $bundled);
 define('LOU_DESKTOP_CORE', $core);
 require $core . '/src/autoload.php';
 

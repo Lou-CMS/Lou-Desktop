@@ -9,6 +9,9 @@ declare(strict_types=1);
  * (--json) to the job summary.
  */
 
+use Lou\Http\HttpClient;
+use Lou\Setup\Release;
+use LouDesktop\CoreUpdates;
 use LouDesktop\Export;
 use LouDesktop\Files;
 use LouDesktop\Gate;
@@ -176,6 +179,91 @@ try {
     // after a save, the same copy resumes again
     $saved = $cli('save', $rw, "$tmp/Imported.lou");
     check(($saved['ok'] ?? false) && ($cli('open', "$tmp/Imported.lou", $rw)['resumed'] ?? false) === true, 'resume: after a save');
+
+    // ---------------------------------------------------------------- Lou core updates inside the app (CoreUpdates)
+    // A test release of the bundled line (x.y.9), signed with a test key, with a newer Forms plugin; GitHub is faked.
+    $bundledVersion = (string) CoreUpdates::versionOf(LOU_DESKTOP_BUNDLED);
+    [$maj, $min] = explode('.', $bundledVersion);
+    $fix = "$maj.$min.9";
+    $nextMinor = $maj . '.' . ((int) $min + 1) . '.0';
+    $keys = Release::keyPair();
+    $srcCore = "$tmp/core-src";
+    foreach (['src', 'stubs', 'vendor-bundled', 'site', 'plugins'] as $d) {
+        foreach (Files::listFiles(LOU_DESKTOP_BUNDLED . "/$d") as $rel) {
+            Files::ensureDir(dirname("$srcCore/$d/$rel"));
+            copy(LOU_DESKTOP_BUNDLED . "/$d/$rel", "$srcCore/$d/$rel");
+        }
+    }
+    copy(LOU_DESKTOP_BUNDLED . '/lou', "$srcCore/lou");
+    $formsJson = json_decode((string) file_get_contents("$srcCore/plugins/forms/plugin.json"), true);
+    $formsJson['version'] = '9.9.9';
+    file_put_contents("$srcCore/plugins/forms/plugin.json", json_encode($formsJson, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
+    $zipFix = (new Release($srcCore, $keys['public']))->build("$tmp/rel-good", $fix, $keys['secret']);
+    $other = Release::keyPair();
+    $zipForged = (new Release($srcCore, $other['public']))->build("$tmp/rel-forged", $fix, $other['secret']);
+    $base = 'https://github.com/' . CoreUpdates::REPO . '/releases';
+    $releases = static fn (string $zipUrl): string => json_encode([
+        ['tag_name' => "v$nextMinor", 'prerelease' => false, 'draft' => false, 'html_url' => "$base/tag/v$nextMinor",
+            'assets' => [['name' => "lou-$nextMinor.zip", 'browser_download_url' => "$base/download/v$nextMinor/lou-$nextMinor.zip"]]],
+        ['tag_name' => "v$maj.$min.10-rc.1", 'prerelease' => true, 'draft' => false,
+            'assets' => [['name' => "lou-$maj.$min.10-rc.1.zip", 'browser_download_url' => "$base/download/v$maj.$min.10-rc.1/lou-$maj.$min.10-rc.1.zip"]]],
+        ['tag_name' => "v$fix", 'prerelease' => false, 'draft' => false, 'html_url' => "$base/tag/v$fix",
+            'assets' => [['name' => "lou-$fix.zip", 'browser_download_url' => $zipUrl]]],
+        ['tag_name' => "v$bundledVersion", 'prerelease' => false, 'draft' => false, 'assets' => []],
+    ]);
+    $fake = new class implements HttpClient {
+        /** @var array<string, array{status: int, body: string}> */
+        public array $answers = [];
+        public array $asked = [];
+        public function request(string $method, string $url, array $headers = [], ?string $body = null): array
+        {
+            $this->asked[] = $url;
+            return $this->answers[$url] ?? ['status' => 404, 'body' => ''];
+        }
+    };
+    $api = 'https://api.github.com/repos/' . CoreUpdates::REPO . '/releases?per_page=30';
+    $fixUrl = "$base/download/v$fix/lou-$fix.zip";
+    $fake->answers[$api] = ['status' => 200, 'body' => $releases($fixUrl)];
+    $fake->answers[$fixUrl] = ['status' => 200, 'body' => (string) file_get_contents($zipFix)];
+    $updatesDir = "$tmp/lou-core";
+
+    check(CoreUpdates::pick(LOU_DESKTOP_BUNDLED, $updatesDir)['source'] === 'bundled', 'core: the bundled Lou until something is downloaded');
+    $c = (new CoreUpdates(LOU_DESKTOP_BUNDLED, $updatesDir, $fake, $keys['public']))->check();
+    check($c['newer'] && $c['latest'] === $fix && $c['url'] === $fixUrl, 'core: finds the newest fix of the bundled line, skipping pre-releases');
+    check($c['beyond'] === $nextMinor, 'core: names a newer minor (needs an app update) without offering it');
+
+    // a zip signed by someone else is refused and changes nothing
+    $fake->answers[$fixUrl] = ['status' => 200, 'body' => (string) file_get_contents($zipForged)];
+    throws(static fn () => (new CoreUpdates(LOU_DESKTOP_BUNDLED, $updatesDir, $fake, $keys['public']))->update(), 'core: a release signed with another key is refused');
+    check(CoreUpdates::pick(LOU_DESKTOP_BUNDLED, $updatesDir)['source'] === 'bundled' && !is_dir("$updatesDir/$fix"), 'core: nothing kept from a refused download');
+    // a download from anywhere but the Lou repo's releases is never fetched
+    $fake->answers[$api] = ['status' => 200, 'body' => $releases("https://example.com/lou-$fix.zip")];
+    check(!(new CoreUpdates(LOU_DESKTOP_BUNDLED, $updatesDir, $fake, $keys['public']))->check()['newer'], 'core: only downloads from the Lou releases on GitHub');
+
+    $fake->answers[$api] = ['status' => 200, 'body' => $releases($fixUrl)];
+    $fake->answers[$fixUrl] = ['status' => 200, 'body' => (string) file_get_contents($zipFix)];
+    $u = (new CoreUpdates(LOU_DESKTOP_BUNDLED, $updatesDir, $fake, $keys['public']))->update();
+    $picked = CoreUpdates::pick(LOU_DESKTOP_BUNDLED, $updatesDir);
+    check($u['to'] === $fix && $picked['source'] === 'updated' && $picked['version'] === $fix, 'core: a verified update is used from then on');
+    check(!(new CoreUpdates(LOU_DESKTOP_BUNDLED, $updatesDir, $fake, $keys['public']))->check()['newer'], 'core: up to date after updating');
+    // an app update that brings a newer bundled Lou of another line wins over the download
+    file_put_contents("$updatesDir/current.json", json_encode(['version' => '0.0.1']));
+    check(CoreUpdates::pick(LOU_DESKTOP_BUNDLED, $updatesDir)['source'] === 'bundled', 'core: a broken or older choice falls back to the bundled Lou');
+    file_put_contents("$updatesDir/current.json", json_encode(['version' => $fix]));
+    check(CoreUpdates::sameLine('0.12.1', '0.12.9') && !CoreUpdates::sameLine('0.12.1', '0.13.0'), 'core: same line = same major.minor');
+
+    // the app's CLI runs on the downloaded Lou, and sites opened with it get its plugins and a fresh build
+    putenv("LOU_DESKTOP_UPDATES=$updatesDir");
+    $r = $cli('core');
+    check(($r['version'] ?? '') === $fix && ($r['source'] ?? '') === 'updated', 'core: the CLI reports the downloaded Lou ' . ($r['error'] ?? ''));
+    $o = $cli('open', "$tmp/Imported.lou", $rw);
+    check(($o['ok'] ?? false) && ($o['lou'] ?? '') === $fix, 'core: a site opens with the downloaded Lou ' . ($o['error'] ?? ''));
+    check(in_array('forms 9.9.9', $o['plugins'] ?? [], true) && $o['built'] === true, 'core: older plugins are updated and the site rebuilt');
+    $o = $cli('open', "$tmp/Imported.lou", $rw);
+    check(($o['plugins'] ?? null) === [] && $o['built'] === false, 'core: no rebuild the next time');
+    $n = $cli('new', "$tmp/From release.lou");
+    check(($n['ok'] ?? false) && is_file("$tmp/From release.lou"), 'core: new site from the downloaded Lou\'s starter ' . ($n['error'] ?? ''));
+    putenv('LOU_DESKTOP_UPDATES');
 
     // ---------------------------------------------------------------- the local server, as the app runs it
     $port = (static function (): int {

@@ -7,6 +7,8 @@ namespace LouDesktop;
 use Lou\Admin\Desktop;
 use Lou\App;
 use Lou\Build\Builder;
+use Lou\Plugin\Plugins;
+use Lou\Setup\Updater;
 use Lou\Support\Fs;
 use Lou\View;
 
@@ -29,7 +31,10 @@ final class WorkingCopy
         return new App($this->dir);
     }
 
-    /** Make the copy ready for the admin: the folders, the desktop profile, a first local build. */
+    /**
+     * Make the copy ready for the admin: the folders, the desktop profile, the official plugins of the Lou in use, and
+     * a local build when there is none or it was made by another Lou version (after a Lou update).
+     */
     public function prepare(): array
     {
         if (!is_file("$this->dir/site/config.php")) {
@@ -38,11 +43,36 @@ final class WorkingCopy
         Files::ensureDir("$this->dir/var");
         $state = SiteState::load($this->dir);
         $this->writeEnv();
+        $plugins = $this->syncPlugins();
         $built = null;
-        if (!is_file($this->app()->outputDir() . '/index.html')) {
+        if (!is_file($this->app()->outputDir() . '/index.html') || Updater::needsRebuild($this->app()) || $plugins !== []) {
             $built = (new Builder($this->app()))->build(View::MODE_LIVE);
         }
-        return ['id' => $state->id, 'name' => $this->name(), 'admin' => $this->app()->adminPath(), 'built' => $built !== null];
+        return ['id' => $state->id, 'name' => $this->name(), 'admin' => $this->app()->adminPath(), 'built' => $built !== null,
+            'lou' => App::VERSION, 'plugins' => $plugins];
+    }
+
+    /**
+     * The app's plugins come with its Lou: an installed official plugin older than the copy that came with the Lou in
+     * use is replaced by that copy (its settings and data stay). @return list<string> "id version" of those updated
+     */
+    private function syncPlugins(): array
+    {
+        $updated = [];
+        $app = $this->app();
+        foreach (Plugins::seeds($this->dir) as $id => $seed) {
+            $json = "$this->dir/plugins/$id/plugin.json";
+            $have = is_file($json) ? json_decode((string) file_get_contents($json), true) : null;
+            if (is_array($have) && is_string($have['version'] ?? null) && version_compare($seed->version, $have['version'], '>')
+                && $seed->fitsLou(App::VERSION)) {
+                Plugins::installSeed($app, $id);
+                $updated[] = "$id $seed->version";
+            }
+        }
+        if ($updated !== []) {
+            Plugins::forget($app);
+        }
+        return $updated;
     }
 
     /**
