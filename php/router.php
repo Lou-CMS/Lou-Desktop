@@ -12,12 +12,10 @@ declare(strict_types=1);
 use Lou\Admin\AdminApp;
 use Lou\Admin\Endpoint;
 use Lou\Admin\NativeSession;
-use Lou\Admin\Users;
 use Lou\App;
 use Lou\Build\ErrorPages;
 use Lou\Db\Database;
 use Lou\Http\Request;
-use LouDesktop\DesktopSession;
 use LouDesktop\Gate;
 use LouDesktop\StaticFiles;
 
@@ -47,7 +45,9 @@ $admin = $app->adminPath();
 
 if ($path === $admin) {
     try {
-        $session = new DesktopSession(new NativeSession($app->varDir . '/sessions', false), new Users($app->varDir . '/users.json'));
+        // the working copy is in Lou's desktop profile: the admin signs in as its desktop account by itself, and Gate
+        // above has already checked this launch's key
+        $session = new NativeSession($app->varDir . '/sessions', false);
         (new AdminApp($app, new Database($app->databaseFile()), $session))->handle(Request::fromGlobals())->send();
         Endpoint::after($app, $root);
     } catch (\Throwable $e) {

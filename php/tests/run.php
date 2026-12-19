@@ -69,8 +69,6 @@ try {
     foreach (['', '/etc/passwd', 'site/../x', 'site/./x', 'site//x', 'C:/x', "site/a\0", 'site\\x', '..'] as $p) {
         check(!SiteFile::safePath($p), 'safePath refuses ' . json_encode($p));
     }
-    check(Export::serverOnly('_lou/admin.php', '_lou') && Export::serverOnly('_lou', '_lou') && Export::serverOnly('x/a.PHP', '_lou'), 'export leaves out server files');
-    check(!Export::serverOnly('_lou-like/index.html', '_lou') && !Export::serverOnly('index.html', '_lou'), 'export keeps site files');
 
     // ---------------------------------------------------------------- .lou files
     $file = "$tmp/Example site.lou";
@@ -179,7 +177,10 @@ try {
     $dash = $http('GET', $admin, $cookie());
     $jar += $dash['cookies'];
     $timings['admin_first_ms'] = $dash['ms'];
-    check($dash['status'] === 200 && str_contains($dash['body'], WorkingCopy::USER) && !str_contains($dash['body'], 'name="password"'), 'server: admin opens signed in, no login form');
+    check($dash['status'] === 200 && !str_contains($dash['body'], 'name="password"') && !str_contains($dash['body'], 'r=logout'), 'server: admin opens signed in, no login form, no log out');
+    check(str_contains((string) file_get_contents("$work/.env.php"), "'profile' => 'desktop'"), 'open: the working copy is in the desktop profile');
+    check($http('GET', "$admin?r=users", $cookie())['status'] === 404 && $http('GET', "$admin?r=maintenance", $cookie())['status'] === 404, 'server: no server-only screens');
+    check(glob("$work/public/*/*.php") === [] && glob("$work/public/*.php") === [], 'build: no PHP in the local build');
     $pages = $http('GET', "$admin?r=pages", $cookie());
     $timings['admin_pages_ms'] = $pages['ms'];
     check($pages['status'] === 200, 'server: Pages screen');
@@ -233,7 +234,9 @@ try {
     }
     $z->close();
     check(in_array('index.html', $names, true) && in_array('404.html', $names, true), 'export: has the pages');
-    check(array_filter($names, static fn ($n) => str_ends_with($n, '.php')) === [], 'export: no PHP files');
+    check(array_filter($names, static fn ($n) => str_ends_with($n, '.php') || str_ends_with($n, '.htaccess')) === [], 'export: no PHP or .htaccess files');
+    $endpoint = trim((string) (new WorkingCopy($work))->app()->config['endpoint_dir'], '/');
+    check(array_filter($names, static fn ($n) => str_starts_with($n, "$endpoint/admin") || str_starts_with($n, "$endpoint/p/")) === [], 'export: no admin files or previews');
     check(!is_dir("$work/var/desktop-export-x") && glob("$work/var/desktop-export-*") === [], 'export: temp build removed');
 
     // ---------------------------------------------------------------- static files

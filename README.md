@@ -3,9 +3,10 @@
 Edit a [Lou](https://github.com/Lou-CMS/Lou) site on your own computer and export it as plain static files for any
 web host. No PHP hosting, no install of PHP: the app ships its own.
 
-**Status: phase 1 spike.** It opens a `.lou` file in its own window with Lou's admin, saves it back, and exports a
-static zip. Deploy targets, the desktop profile in Lou core (no login screen, server-only screens hidden), the
-keychain, updates and signing come in later phases.
+**Status: phase 2.** It opens a `.lou` file in its own window with Lou's admin, saves it back, and exports a
+static zip. The working copy runs in Lou core's desktop profile (`'profile' => 'desktop'` in its `.env.php`): builds
+have no PHP, the admin has no login screen and leaves out what needs a server, and the export is Lou's own static
+export. Deploy targets, the keychain, updates and signing come in later phases.
 
 ## How it works
 
