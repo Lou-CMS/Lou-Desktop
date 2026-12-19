@@ -1,0 +1,77 @@
+<?php
+
+declare(strict_types=1);
+
+/*
+ * Router of a site window's local server:
+ *   php -S 127.0.0.1:<port> -t <working copy>/var/desktop-docroot router.php
+ * with LOU_DESKTOP_SITE (working copy), LOU_DESKTOP_CORE (Lou core), LOU_DESKTOP_KEY (per-launch key) and
+ * LOU_DESKTOP_PORT in the environment. Every request comes here, static files included, so Gate sees all of them.
+ */
+
+use Lou\Admin\AdminApp;
+use Lou\Admin\Endpoint;
+use Lou\Admin\NativeSession;
+use Lou\Admin\Users;
+use Lou\App;
+use Lou\Build\ErrorPages;
+use Lou\Db\Database;
+use Lou\Http\Request;
+use LouDesktop\DesktopSession;
+use LouDesktop\Gate;
+use LouDesktop\StaticFiles;
+
+if (PHP_SAPI !== 'cli-server') {
+    exit(1);
+}
+require __DIR__ . '/autoload.php';
+header_remove('X-Powered-By');
+
+$root = (string) getenv('LOU_DESKTOP_SITE');
+$gate = new Gate((string) getenv('LOU_DESKTOP_KEY'), (int) getenv('LOU_DESKTOP_PORT'));
+$path = explode('?', (string) ($_SERVER['REQUEST_URI'] ?? '/'), 2)[0];
+
+$deny = $gate->check((string) ($_SERVER['HTTP_HOST'] ?? ''), $path, $_GET, $_COOKIE);
+if ($deny !== null) {
+    http_response_code($deny['status']);
+    foreach ($deny['headers'] ?? [] as $k => $v) {
+        header("$k: $v");
+    }
+    echo $deny['body'] ?? '';
+    return true;
+}
+
+\Lou\Problems\ErrorHandler::install($root, 'admin');
+$app = new App($root);
+$admin = $app->adminPath();
+
+if ($path === $admin) {
+    try {
+        $session = new DesktopSession(new NativeSession($app->varDir . '/sessions', false), new Users($app->varDir . '/users.json'));
+        (new AdminApp($app, new Database($app->databaseFile()), $session))->handle(Request::fromGlobals())->send();
+        Endpoint::after($app, $root);
+    } catch (\Throwable $e) {
+        (new \Lou\Problems\ProblemLog($root))->exception('admin', $e);
+        ErrorPages::response($app, 500)->send();
+    }
+    return true;
+}
+
+// the form, MCP and OAuth endpoints are for servers: a static site has none of them
+$endpoint = $app->endpoint();
+if (str_starts_with($path, $endpoint . '/') && str_ends_with(strtolower(rtrim($path, '/')), '.php')) {
+    ErrorPages::response($app, 404)->send();
+    return true;
+}
+
+// the local build, as a static host would serve it
+$file = (new StaticFiles($app->outputDir()))->resolve($path);
+if ($file === null) {
+    ErrorPages::response($app, 404)->send();
+    return true;
+}
+header('Content-Type: ' . StaticFiles::type($file));
+header('Content-Length: ' . filesize($file));
+header('Cache-Control: no-cache');
+readfile($file);
+return true;

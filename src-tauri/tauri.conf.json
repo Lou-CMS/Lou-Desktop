@@ -1,0 +1,62 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Lou Desktop",
+  "version": "0.1.0",
+  "identifier": "be.fodi.lou.desktop",
+  "build": {
+    "frontendDist": "../ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "Productivity",
+    "shortDescription": "Edit a Lou site on your computer",
+    "copyright": "Bence Fodor (https://fodi.be)",
+    "license": "MIT",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "externalBin": ["binaries/lou-php"],
+    "resources": {
+      "../php/autoload.php": "php-scripts/autoload.php",
+      "../php/router.php": "php-scripts/router.php",
+      "../php/desktop.php": "php-scripts/desktop.php",
+      "../php/src/": "php-scripts/src/",
+      "../lou/src/": "lou/src/",
+      "../lou/stubs/": "lou/stubs/",
+      "../lou/site/": "lou/site/",
+      "../lou/plugins/": "lou/plugins/",
+      "../lou/vendor-bundled/": "lou/vendor-bundled/",
+      "../lou/LICENSE": "lou/LICENSE"
+    },
+    "fileAssociations": [
+      {
+        "ext": ["lou"],
+        "name": "Lou site",
+        "description": "Lou site",
+        "role": "Editor",
+        "mimeType": "application/x-lou-site"
+      }
+    ],
+    "macOS": {
+      "minimumSystemVersion": "11.0",
+      "signingIdentity": "-"
+    },
+    "linux": {
+      "deb": {
+        "depends": ["libwebkit2gtk-4.1-0"]
+      }
+    }
+  }
+}

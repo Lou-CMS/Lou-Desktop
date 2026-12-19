@@ -1,0 +1,3 @@
+[submodule "lou"]
+	path = lou
+	url = https://github.com/Lou-CMS/Lou.git

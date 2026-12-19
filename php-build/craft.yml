@@ -1,0 +1,14 @@
+# The static PHP bundled with Lou Desktop, built with static-php-cli (https://static-php.dev): `spc craft`.
+# One binary per platform, no php.ini and no shared extensions. The CI workflow (.github/workflows/build.yml)
+# builds it and caches it by this file's hash, so a change here builds PHP again.
+#
+# Extensions: what Lou needs (docs/install.md in Lou: pdo_sqlite, gd with WebP, curl, mbstring, zip, dom,
+# openssl; sodium for signed updates; exif for photo rotation) plus ftp for the FTP deploy target later.
+# intl is left out on purpose: ICU adds ~30 MB, and Lou falls back to iconv for slugs.
+# Libraries are built from source (no prefer-pre-built): the prebuilt SQLite lacks a flag that spc's own
+# sanity check of pdo_sqlite/sqlite3 asks for, so the build fails with it.
+php-version: 8.4
+extensions: "ctype,curl,dom,exif,fileinfo,filter,ftp,gd,iconv,mbstring,openssl,pdo,pdo_sqlite,phar,session,simplexml,sodium,tokenizer,xml,xmlreader,xmlwriter,zip,zlib"
+libs: "libwebp,libjpeg,freetype"
+sapi:
+  - cli
