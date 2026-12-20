@@ -24,10 +24,30 @@ pub struct Php {
     pub data: PathBuf,
 }
 
+/// A path without Windows' verbatim prefix: `\\?\C:\x` → `C:\x`, `\\?\UNC\server\share` → `\\server\share`.
+/// Rust's canonicalize and Tauri's resource folder can hand out verbatim paths, and PHP can't open them, so every
+/// path given to PHP goes through here. Other paths stay as they are.
+pub fn plain(p: PathBuf) -> PathBuf {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        if rest.as_bytes().get(1) == Some(&b':') {
+            PathBuf::from(rest)
+        } else {
+            p
+        }
+    } else {
+        p
+    }
+}
+
 impl Php {
     /// The sidecar binary sits next to the app's executable; php/ and lou/ are bundled resources.
     pub fn locate(resource_dir: &Path) -> Result<Self, String> {
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let exe = plain(std::env::current_exe().map_err(|e| e.to_string())?);
+        let resource_dir = plain(resource_dir.to_path_buf());
+        let resource_dir = resource_dir.as_path();
         let dir = exe.parent().ok_or("no executable folder")?;
         let name = if cfg!(windows) { "lou-php.exe" } else { "lou-php" };
         let binary = dir.join(name);
@@ -137,4 +157,18 @@ pub fn new_key() -> String {
     let mut b = [0u8; 32];
     getrandom::getrandom(&mut b).expect("random bytes");
     b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plain;
+    use std::path::PathBuf;
+
+    #[test]
+    fn plain_drops_the_verbatim_prefix() {
+        assert_eq!(plain(PathBuf::from(r"\\?\C:\Programs\Lou Desktop\lou")), PathBuf::from(r"C:\Programs\Lou Desktop\lou"));
+        assert_eq!(plain(PathBuf::from(r"\\?\UNC\server\share\site.lou")), PathBuf::from(r"\\server\share\site.lou"));
+        assert_eq!(plain(PathBuf::from(r"\\?\Volume{abc}\x")), PathBuf::from(r"\\?\Volume{abc}\x"));
+        assert_eq!(plain(PathBuf::from("/home/me/site.lou")), PathBuf::from("/home/me/site.lou"));
+    }
 }

@@ -51,7 +51,7 @@ struct Sites {
 }
 
 fn php(app: &AppHandle) -> Result<Php, String> {
-    let res = app.path().resource_dir().map_err(|e| e.to_string())?;
+    let res = php::plain(app.path().resource_dir().map_err(|e| e.to_string())?);
     let mut p = Php::locate(&res)?;
     // `cargo tauri dev`: resources aren't copied, use the repository's folders
     if !res.join("php-scripts").join("desktop.php").is_file() {
@@ -66,7 +66,7 @@ fn php(app: &AppHandle) -> Result<Php, String> {
 }
 
 fn data_dir(app: &AppHandle) -> PathBuf {
-    app.path().app_data_dir().expect("app data folder")
+    php::plain(app.path().app_data_dir().expect("app data folder"))
 }
 
 /// The working copy of a site file: keyed by the file's full path, so the same file opens the same copy
@@ -122,7 +122,7 @@ fn is_site_file(p: &Path) -> bool {
 /// Open a site file in its own window, or focus the window that already has it.
 fn open_site(app: &AppHandle, file: &Path) -> Result<(), String> {
     let t = Instant::now();
-    let file = std::fs::canonicalize(file).map_err(|e| format!("Cannot open {}: {e}", file.display()))?;
+    let file = php::plain(std::fs::canonicalize(file).map_err(|e| format!("Cannot open {}: {e}", file.display()))?);
     let sites = app.state::<Sites>();
     if let Some(label) = sites.open.lock().unwrap().iter().find(|(_, s)| s.file == file).map(|(l, _)| l.clone()) {
         if let Some(w) = app.get_webview_window(&label) {
