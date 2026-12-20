@@ -10,24 +10,27 @@
 <body>
 <main>
   <header>
-    <img src="icon.svg" alt="" width="48" height="48">
-    <h1>Lou Desktop</h1>
+    <img src="icon.svg" alt="" width="44" height="44">
+    <div>
+      <h1>Lou Desktop</h1>
+      <p class="lead">Edit your website here, then publish it to any web host.</p>
+    </div>
   </header>
-  <p class="lead">Edit your website on this computer, then export it as plain files for any web host.</p>
   <div class="actions">
     <button type="button" id="new">New site</button>
     <button type="button" id="open" class="secondary">Open a site…</button>
   </div>
-  <p class="hint">Or drop a site here: a <code>.lou</code> file, or a site zip (a Lou backup or a site download).</p>
+  <div id="cards"></div>
   <section id="recent-box" hidden>
     <h2>Recent sites</h2>
     <ul id="recent"></ul>
   </section>
-  <footer>
-    <p><span id="app">Lou Desktop</span> · <span id="core">Lou</span> <button type="button" id="check" class="link">Check for updates</button></p>
-    <p id="app-result" role="status"></p>
-    <p id="core-result" role="status"></p>
-  </footer>
+  <p class="hint">Or drop a <code>.lou</code> file or a site zip (a Lou backup or a site download) anywhere in this window.</p>
 </main>
+<footer>
+  <span id="status-icon" class="icon" aria-hidden="true"></span>
+  <span id="status" role="status">Checking for updates…</span>
+  <button type="button" id="check" class="link" hidden>Check again</button>
+</footer>
 </body>
 </html>

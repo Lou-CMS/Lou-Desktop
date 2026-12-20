@@ -25,4 +25,6 @@ files to any web host.
 - Links that open a new tab (the site name in the admin, previews) open in your browser, which sees the site but
   never the admin. Admin links opened that way stay in the site's window.
 - Closing the last site window quits Lou Desktop.
+- A tidier start window: recent sites show when they were opened; updates are one quiet line, with a card only
+  when there is something to install (portable copies get the Scoop command and a download link).
 - Comes with Lou 0.13.0.

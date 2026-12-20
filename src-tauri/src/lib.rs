@@ -130,7 +130,8 @@ fn recent(app: &AppHandle) -> Vec<Value> {
 fn remember(app: &AppHandle, file: &Path, name: &str) {
     let path = file.to_string_lossy().to_string();
     let mut list: Vec<Value> = recent(app).into_iter().filter(|v| v["path"].as_str() != Some(&path)).collect();
-    list.insert(0, json!({ "path": path, "name": name }));
+    let opened = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    list.insert(0, json!({ "path": path, "name": name, "opened": opened }));
     list.truncate(10);
     let _ = std::fs::create_dir_all(data_dir(app));
     let _ = std::fs::write(recent_file(app), serde_json::to_string_pretty(&list).unwrap_or_default());
@@ -582,14 +583,20 @@ fn app_status(app: AppHandle) -> Value {
 #[tauri::command]
 async fn app_check(app: AppHandle) -> Result<Value, String> {
     let current = app.package_info().version.to_string();
-    if update_channel() != "app" {
-        return Ok(json!({"newer": false, "current": current, "channel": update_channel()}));
-    }
+    let channel = update_channel();
+    // portable and package copies are told about a new version too; only "app" installs it here
     let update = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
     Ok(match update {
-        Some(u) => json!({"newer": true, "current": current, "latest": u.version, "notes": u.body.unwrap_or_default()}),
-        None => json!({"newer": false, "current": current, "channel": "app"}),
+        Some(u) => json!({"newer": true, "current": current, "latest": u.version, "notes": u.body.unwrap_or_default(), "channel": channel}),
+        None => json!({"newer": false, "current": current, "channel": channel}),
     })
+}
+
+/// Lou Desktop's newest release on GitHub, in the person's browser (portable zip and .deb updates).
+#[tauri::command]
+fn open_releases(app: AppHandle) {
+    use tauri_plugin_opener::OpenerExt;
+    let _ = app.opener().open_url("https://github.com/Lou-CMS/Lou-Desktop/releases/latest", None::<&str>);
 }
 
 /// Downloads the new version, checks its signature, installs it and restarts. Sites are closed first (each
@@ -816,7 +823,7 @@ pub fn run() {
         .manage(Sites::default())
         // without it (no loopback port?) sites still open; PHP then keeps secrets in its encrypted fallback file
         .manage(Secrets(secrets::Broker::start(Box::new(secrets::Keychain)).ok()))
-        .invoke_handler(tauri::generate_handler![recent_sites, open_dialog, new_dialog, open_recent, core_status, core_check, core_update, app_status, app_check, app_update])
+        .invoke_handler(tauri::generate_handler![recent_sites, open_dialog, new_dialog, open_recent, core_status, core_check, core_update, app_status, app_check, app_update, open_releases])
         .setup(|app| {
             let handle = app.handle().clone();
             app.set_menu(menu(&handle)?)?;
