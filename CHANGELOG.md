@@ -21,3 +21,4 @@ files to any web host.
   update the Scoop way.
 - Windows x64 (installer or portable zip, Scoop), macOS Apple silicon and Intel, Linux x64 (AppImage or .deb).
   Not code-signed yet: Windows and macOS warn on the first start.
+- Comes with Lou 0.13.0.
