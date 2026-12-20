@@ -22,4 +22,6 @@ files to any web host.
 - Windows x64 (installer or portable zip, Scoop), macOS Apple silicon and Intel, Linux x64 (AppImage or .deb).
   Not code-signed yet: Windows and macOS warn on the first start.
 - Help → About Lou Desktop names the app's version and the Lou version sites open with.
+- Links that open a new tab (the site name in the admin, previews) open in your browser, which sees the site but
+  never the admin. Admin links opened that way stay in the site's window.
 - Comes with Lou 0.13.0.

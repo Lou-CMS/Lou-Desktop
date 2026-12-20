@@ -29,6 +29,28 @@ use php::Php;
 const START: &str = "start";
 const TITLE_SUFFIX: &str = " - Lou Desktop";
 
+/// Windows: while the admin page has the keyboard, WebView2 keeps keys from the window, so the menu's shortcuts never
+/// fire. The page catches them instead and asks for a menu item by opening /_lou-desktop-menu/<id>, which the new-window
+/// handler turns into the menu action (opening a window, unlike leaving the page, doesn't start "leave this page?").
+const MENU_PATH: &str = "/_lou-desktop-menu/";
+const MENU_KEYS: &[&str] = &["new", "open", "save", "export", "close", "quit", "browser"];
+#[cfg_attr(not(windows), allow(dead_code))]
+const SHORTCUTS_JS: &str = r#"addEventListener('keydown', function (e) {
+  if (!e.ctrlKey || e.altKey || e.metaKey || e.repeat) return;
+  var k = e.key.toLowerCase();
+  var id = e.shiftKey ? (k === 'b' ? 'browser' : null) : ({ n: 'new', o: 'open', s: 'save', e: 'export', w: 'close', q: 'quit' })[k];
+  if (!id) return;
+  e.preventDefault();
+  e.stopPropagation();
+  window.open('/_lou-desktop-menu/' + id);
+}, true);"#;
+
+/// The menu item a page asked for with SHORTCUTS_JS, if this is such a request.
+fn menu_request(u: &tauri::Url) -> Option<&'static str> {
+    let id = u.path().strip_prefix(MENU_PATH)?;
+    MENU_KEYS.iter().copied().find(|k| *k == id)
+}
+
 /// One open site window.
 struct Site {
     file: PathBuf,
@@ -175,6 +197,8 @@ fn open_site(app: &AppHandle, file: &Path) -> Result<(), String> {
     let url = format!("http://127.0.0.1:{port}{admin}?lou-desktop-key={key}");
     let origin = format!("http://127.0.0.1:{port}");
     let (nav_app, nav_origin, new_app, new_origin) = (app.clone(), origin.clone(), app.clone(), origin.clone());
+    let new_view_key = view_key.clone();
+    let (new_admin, new_label) = (admin.clone(), label.clone());
     let window = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url.parse().map_err(|e| format!("{e}"))?))
         .title(format!("{name}{TITLE_SUFFIX}"))
         // dropped files go to the page (the admin's media uploads), not to the app: on Windows the app's own
@@ -188,19 +212,29 @@ fn open_site(app: &AppHandle, file: &Path) -> Result<(), String> {
             open_outside(&nav_app, u);
             false
         })
-        // "View the live site" and other new-tab links to the local site open a second window of ours (same
-        // cookies, so the local server lets it in); letting the webview make its own popup does nothing on Windows
+        // new-tab links ("View the live site", previews) open in the person's browser; links to the local site get
+        // the view key, so that browser sees the site (never the admin). The webview's own popups do nothing on
+        // Windows, and a second window of ours didn't open there either.
         .on_new_window(move |u, _| {
-            if same_origin(&u, &new_origin) {
-                open_view(&new_app, u, new_origin.clone());
+            if let (true, Some(id)) = (same_origin(&u, &new_origin), menu_request(&u)) {
+                on_menu(&new_app, id);
+            } else if same_origin(&u, &new_origin) && u.path() == new_admin {
+                // an admin page (middle click, "Open link in new window"): only this window may show the admin
+                if let Some(w) = new_app.get_webview_window(&new_label) {
+                    let _ = w.navigate(u);
+                }
+            } else if same_origin(&u, &new_origin) {
+                open_outside(&new_app, &with_view_key(u, &new_view_key));
             } else {
                 open_outside(&new_app, &u);
             }
             tauri::webview::NewWindowResponse::Deny
         })
         .inner_size(1280.0, 860.0)
-        .min_inner_size(720.0, 480.0)
-        .build();
+        .min_inner_size(720.0, 480.0);
+    #[cfg(windows)]
+    let window = window.initialization_script(SHORTCUTS_JS);
+    let window = window.build();
     let window = match window {
         Ok(w) => {
             pin_theme(&w);
@@ -238,38 +272,10 @@ fn forget_token(app: &AppHandle, token: &Option<String>) {
     }
 }
 
-/// A window for a page of the local site (the site itself, a preview), opened from a site window.
-fn open_view(app: &AppHandle, url: tauri::Url, origin: String) {
-    static VIEWS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let app = app.clone();
-    // not inside the webview's callback: building a window there can wait on the webview that is asking
-    std::thread::spawn(move || {
-        let label = format!("view-{}", VIEWS.fetch_add(1, Ordering::SeqCst));
-        let (nav_app, new_app, new_origin) = (app.clone(), app.clone(), origin.clone());
-        let built = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(url))
-            .title("Lou Desktop")
-            .on_navigation(move |u| {
-                if same_origin(u, &origin) {
-                    return true;
-                }
-                open_outside(&nav_app, u);
-                false
-            })
-            .on_new_window(move |u, _| {
-                if same_origin(&u, &new_origin) {
-                    open_view(&new_app, u, new_origin.clone());
-                } else {
-                    open_outside(&new_app, &u);
-                }
-                tauri::webview::NewWindowResponse::Deny
-            })
-            .inner_size(1280.0, 860.0)
-            .build();
-        match built {
-            Ok(w) => pin_theme(&w),
-            Err(e) => error(&app, "The page could not be opened", &e.to_string()),
-        }
-    });
+/// The same local address with the view key, for the person's own browser (php/src/Gate.php turns it into a cookie).
+fn with_view_key(mut u: tauri::Url, key: &str) -> tauri::Url {
+    u.query_pairs_mut().append_pair("lou-desktop-view", key);
+    u
 }
 
 fn same_origin(u: &tauri::Url, origin: &str) -> bool {
@@ -746,13 +752,28 @@ fn about_text(app_version: &str, core: &Value, channel: &str) -> String {
     format!("Lou Desktop {app_version}\n{lou}\n\n{updates}")
 }
 
-/// Windows: the menu bar draws itself dark only while Windows says dark mode applies to the window, which it can stop
-/// saying after a resize (the bar then turns light under a dark title bar). Naming the window's theme explicitly keeps
-/// the bar in step with the title bar. A system theme switch reaches windows opened after it.
+/// Windows: the menu bar is drawn dark by muda, in the paint messages Windows sends for it. After a resize, maximize or
+/// move to another screen, Windows 10 can repaint the bar without them, and it turns light under a dark title bar.
+/// Each window names its theme explicitly (so muda doesn't second-guess it) and asks for a fresh menu bar paint after
+/// those changes, which goes through muda again. A system theme switch reaches windows opened after it.
 fn pin_theme(w: &tauri::WebviewWindow) {
     #[cfg(windows)]
-    if let Ok(theme) = w.theme() {
-        let _ = w.set_theme(Some(theme));
+    {
+        if let Ok(theme) = w.theme() {
+            let _ = w.set_theme(Some(theme));
+        }
+        let me = w.clone();
+        w.on_window_event(move |event| {
+            if matches!(
+                event,
+                WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Focused(_) | WindowEvent::ThemeChanged(_)
+            ) {
+                if let Ok(hwnd) = me.hwnd() {
+                    // SAFETY: the window's own handle, on the main thread (window events arrive there)
+                    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::DrawMenuBar(hwnd.0 as _) };
+                }
+            }
+        });
     }
     #[cfg(not(windows))]
     let _ = w;
@@ -860,6 +881,22 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn view_key_is_added_to_local_links() {
+        let u = with_view_key("http://127.0.0.1:5000/en/?x=1".parse().unwrap(), "k");
+        assert_eq!(u.as_str(), "http://127.0.0.1:5000/en/?x=1&lou-desktop-view=k");
+    }
+
+    #[test]
+    fn only_known_menu_items_can_be_asked_for() {
+        assert_eq!(menu_request(&"http://127.0.0.1:5000/_lou-desktop-menu/browser".parse().unwrap()), Some("browser"));
+        assert_eq!(menu_request(&"http://127.0.0.1:5000/_lou-desktop-menu/reload".parse().unwrap()), None);
+        assert_eq!(menu_request(&"http://127.0.0.1:5000/en/".parse().unwrap()), None);
+        for id in MENU_KEYS {
+            assert!(SHORTCUTS_JS.contains(&format!("'{id}'")), "{id} has a key");
+        }
+    }
 
     #[test]
     fn about_names_both_versions() {
