@@ -63,7 +63,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IENBQTFCODEyMDY4NUZCQkEKUldTNis0VUdFcmloeW13bEFQaHc0LzJ1QU5tdFZ6bGlRN0NhcW56SWw4MERqTWtlSmo4QVkrQ2kK",
       "endpoints": ["https://github.com/Lou-CMS/Lou-Desktop/releases/latest/download/latest.json"],
       "windows": {
         "installMode": "passive"
