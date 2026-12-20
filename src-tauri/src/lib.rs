@@ -330,10 +330,7 @@ fn on_close(window: &WebviewWindow) {
                         let _ = s.server.wait();
                         forget_token(&app, &s.secrets_token);
                     }
-                    // the start window comes back first, or closing the last window would quit the app
-                    if app.state::<Sites>().open.lock().unwrap().is_empty() {
-                        show_start(&app);
-                    }
+                    // closing the last site window quits the app (the start window doesn't come back)
                     let _ = w.destroy();
                 }
                 Err(e) => error(&app, "The site was not saved", &format!("{e}\n\nThe window stays open, so nothing is lost.")),

@@ -24,4 +24,5 @@ files to any web host.
 - Help → About Lou Desktop names the app's version and the Lou version sites open with.
 - Links that open a new tab (the site name in the admin, previews) open in your browser, which sees the site but
   never the admin. Admin links opened that way stay in the site's window.
+- Closing the last site window quits Lou Desktop.
 - Comes with Lou 0.13.0.
