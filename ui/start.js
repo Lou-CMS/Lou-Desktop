@@ -1,4 +1,4 @@
-// The start window: new site, open a site, recent sites, Lou updates. Everything else happens in the site windows.
+// The start window: new site, open a site, recent sites, app and Lou updates. Everything else happens in the site windows.
 'use strict';
 
 const invoke = window.__TAURI__.core.invoke;
@@ -40,6 +40,57 @@ async function showCore() {
   }
 }
 
+// App updates: a new Lou Desktop (shell, PHP and a newer Lou line) from its signed GitHub releases.
+async function showApp() {
+  try {
+    const app = await invoke('app_status');
+    document.getElementById('app').textContent = 'Lou Desktop ' + app.version;
+  } catch (e) {
+    document.getElementById('app').textContent = 'Lou Desktop';
+  }
+}
+
+function sayApp(text, action) {
+  const out = document.getElementById('app-result');
+  out.replaceChildren(text);
+  if (action) {
+    out.append(action);
+  }
+}
+
+// quiet: at start, say something only when there is a new version
+async function checkApp(quiet) {
+  try {
+    const a = await invoke('app_check');
+    if (a.newer) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = 'Install and restart';
+      b.addEventListener('click', updateApp);
+      sayApp('Lou Desktop ' + a.latest + ' is available. ', b);
+    } else if (!quiet) {
+      sayApp(a.channel === 'portable' ? 'Lou Desktop ' + a.current + ': update it with Scoop (scoop update lou-desktop) or a new zip.'
+        : a.channel === 'package' ? 'Lou Desktop ' + a.current + ': new versions come as a new package from the Lou Desktop download page.'
+        : 'Lou Desktop ' + a.current + ' is up to date.');
+    }
+  } catch (e) {
+    if (!quiet) {
+      sayApp('Could not check for a new Lou Desktop: ' + e);
+    }
+  }
+}
+
+async function updateApp(ev) {
+  ev.target.disabled = true;
+  sayApp('Downloading and checking the signature… Lou Desktop restarts when it is done.');
+  try {
+    await invoke('app_update');
+  } catch (e) {
+    sayApp('The update did not go through: ' + e);
+    ev.target.disabled = false;
+  }
+}
+
 function say(text, action) {
   const out = document.getElementById('core-result');
   out.replaceChildren(text);
@@ -52,6 +103,7 @@ async function checkCore() {
   const button = document.getElementById('check');
   button.disabled = true;
   say('Checking…');
+  checkApp(false);
   try {
     const c = await invoke('core_check');
     if (c.newer) {
@@ -87,4 +139,6 @@ document.getElementById('new').addEventListener('click', () => invoke('new_dialo
 document.getElementById('open').addEventListener('click', () => invoke('open_dialog'));
 window.__TAURI__.event.listen('recent-changed', showRecent);
 showRecent();
+showApp();
 showCore();
+checkApp(true);

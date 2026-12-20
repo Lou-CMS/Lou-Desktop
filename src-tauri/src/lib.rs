@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+use tauri_plugin_updater::UpdaterExt;
 
 use php::Php;
 
@@ -465,6 +466,65 @@ async fn core_update(app: AppHandle) -> Result<Value, String> {
     core_command(app, "core-update").await
 }
 
+// ---------------------------------------------------------------- app updates (the shell, PHP and the bundled Lou)
+
+/// How this copy of the app gets new versions: "app" (it updates itself from Lou Desktop's signed GitHub
+/// releases), "portable" (a zip or Scoop install: a `.portable` file next to the program; Scoop or a new zip
+/// updates it), or "package" (Linux .deb: a new package, since only the AppImage can replace itself).
+fn update_channel() -> &'static str {
+    let portable = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|d| d.join(".portable").is_file()))
+        .unwrap_or(false);
+    if portable {
+        "portable"
+    } else if cfg!(target_os = "linux") && std::env::var_os("APPIMAGE").is_none() {
+        "package"
+    } else {
+        "app"
+    }
+}
+
+#[tauri::command]
+fn app_status(app: AppHandle) -> Value {
+    json!({"version": app.package_info().version.to_string(), "channel": update_channel()})
+}
+
+/// Asks GitHub for a newer Lou Desktop (latest.json of the newest release, checked against the app's public key).
+#[tauri::command]
+async fn app_check(app: AppHandle) -> Result<Value, String> {
+    let current = app.package_info().version.to_string();
+    if update_channel() != "app" {
+        return Ok(json!({"newer": false, "current": current, "channel": update_channel()}));
+    }
+    let update = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
+    Ok(match update {
+        Some(u) => json!({"newer": true, "current": current, "latest": u.version, "notes": u.body.unwrap_or_default()}),
+        None => json!({"newer": false, "current": current, "channel": "app"}),
+    })
+}
+
+/// Downloads the new version, checks its signature, installs it and restarts. Sites are closed first (each
+/// window saves its site), so nothing is lost; on Windows the installer closes the app itself.
+#[tauri::command]
+async fn app_update(app: AppHandle) -> Result<(), String> {
+    if !app.state::<Sites>().open.lock().unwrap().is_empty() {
+        return Err("Close your open sites first, then update.".into());
+    }
+    if update_channel() != "app" {
+        return Err("This copy of Lou Desktop is updated by Scoop, a new zip or a new package.".into());
+    }
+    let update = app
+        .updater()
+        .map_err(|e| e.to_string())?
+        .check()
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("Lou Desktop is up to date.")?;
+    update.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
+    app.restart();
+}
+
 // ---------------------------------------------------------------- menu
 
 fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
@@ -593,10 +653,11 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Sites::default())
         // without it (no loopback port?) sites still open; PHP then keeps secrets in its encrypted fallback file
         .manage(Secrets(secrets::Broker::start(Box::new(secrets::Keychain)).ok()))
-        .invoke_handler(tauri::generate_handler![recent_sites, open_dialog, new_dialog, open_recent, core_status, core_check, core_update])
+        .invoke_handler(tauri::generate_handler![recent_sites, open_dialog, new_dialog, open_recent, core_status, core_check, core_update, app_status, app_check, app_update])
         .setup(|app| {
             let handle = app.handle().clone();
             app.set_menu(menu(&handle)?)?;

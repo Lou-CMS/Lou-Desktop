@@ -25,6 +25,7 @@ use LouDesktop\Deploy\SftpTransport;
 use LouDesktop\Deploy\Transport;
 use LouDesktop\Export;
 use LouDesktop\Files;
+use LouDesktop\ReleaseFiles;
 use LouDesktop\Gate;
 use LouDesktop\Secrets;
 use LouDesktop\SiteFile;
@@ -993,6 +994,41 @@ try {
     $endpoint = trim((string) (new WorkingCopy($work))->app()->config['endpoint_dir'], '/');
     check(array_filter($names, static fn ($n) => str_starts_with($n, "$endpoint/admin") || str_starts_with($n, "$endpoint/p/")) === [], 'export: no admin files or previews');
     check(!is_dir("$work/var/desktop-export-x") && glob("$work/var/desktop-export-*") === [], 'export: temp build removed');
+
+    // ---------------------------------------------------------------- release files (the release job, php/release.php)
+    $log = "# Changelog\n\n## Unreleased\n\n- Next thing\n\n## 0.2.0\n\n### New\n\n- Netlify\n\n## 0.1.0\n\n- First\n";
+    check(ReleaseFiles::notes($log, '0.2.0') === "### New\n\n- Netlify\n" && ReleaseFiles::notes($log, '0.1.0') === "- First\n", 'release: the notes are the version\'s changelog section');
+    check(ReleaseFiles::notes($log, '0.3.0') === null && ReleaseFiles::notes($log, '0.1') === null, 'release: no section, no release');
+    $rel = "$tmp/release";
+    Files::ensureDir($rel);
+    foreach (ReleaseFiles::UPDATES as $ending) {
+        file_put_contents("$rel/Lou-Desktop_0.2.0$ending", "app$ending");
+        file_put_contents("$rel/Lou-Desktop_0.2.0$ending.sig", "sig$ending\n");
+    }
+    file_put_contents("$rel/Lou-Desktop_0.2.0_macos-arm64.dmg", 'dmg');
+    throws(static fn () => ReleaseFiles::make($rel, '0.2.0', 'n', '2026-12-19T00:00:00Z', 'x.exe'), 'release: refuses without the portable zip');
+    file_put_contents("$rel/Lou-Desktop_0.2.0_windows-x64-portable.zip", 'zip');
+    $made = ReleaseFiles::make($rel, '0.2.0', "### New\n\n- Netlify\n", '2026-12-19T00:00:00Z', 'Lou Desktop.exe');
+    $latest = json_decode($made['latest.json'], true);
+    check($latest['version'] === '0.2.0' && count($latest['platforms']) === 4 && $latest['platforms']['darwin-aarch64']['signature'] === 'sig_macos-arm64.app.tar.gz'
+        && $latest['platforms']['windows-x86_64']['url'] === 'https://github.com/Lou-CMS/Lou-Desktop/releases/download/v0.2.0/Lou-Desktop_0.2.0_windows-x64-setup.exe', 'release: latest.json names every platform\'s update file and signature');
+    $scoop = json_decode($made['lou-desktop.json'], true);
+    check($scoop['architecture']['64bit']['hash'] === hash('sha256', 'zip') && $scoop['shortcuts'][0][0] === 'Lou Desktop.exe'
+        && str_contains($scoop['autoupdate']['architecture']['64bit']['url'], 'v$version/Lou-Desktop_$version_windows-x64-portable.zip'), 'release: the Scoop manifest points at the portable zip');
+    check(str_contains($made['SHA256SUMS'], hash('sha256', 'dmg') . '  Lou-Desktop_0.2.0_macos-arm64.dmg') && str_contains($made['SHA256SUMS'], hash('sha256', $made['latest.json']) . '  latest.json')
+        && !str_contains($made['SHA256SUMS'], 'SHA256SUMS'), 'release: SHA256SUMS covers every file');
+    unlink("$rel/Lou-Desktop_0.2.0_linux-x64.AppImage.sig");
+    throws(static fn () => ReleaseFiles::make($rel, '0.2.0', 'n', '2026-12-19T00:00:00Z', 'x.exe'), 'release: refuses when an update signature is missing');
+    $conf = json_decode((string) file_get_contents(dirname(__DIR__, 2) . '/src-tauri/tauri.conf.json'), true);
+    preg_match('/^version = "(.+)"/m', (string) file_get_contents(dirname(__DIR__, 2) . '/src-tauri/Cargo.toml'), $cv);
+    $pubkey = (string) $conf['plugins']['updater']['pubkey'];
+    check($conf['version'] === ($cv[1] ?? '') && ($pubkey === '' || str_starts_with((string) base64_decode($pubkey), 'untrusted comment: minisign public key: ')), 'release: one version in tauri.conf.json and Cargo.toml; the updater key is a minisign public key (or not set yet)');
+    require_once dirname(__DIR__) . '/UpdaterKey.php';
+    $uk = UpdaterKey::generate('test password 123');
+    $opened = UpdaterKey::open($uk['private'], 'test password 123');
+    check(strlen($opened['secret']) === 64 && str_contains((string) base64_decode($uk['public']), $opened['public']), 'release: the updater key tool makes a key pair that opens with its password');
+    throws(static fn () => UpdaterKey::open($uk['private'], 'wrong'), 'release: and not with another password');
+    check(ReleaseFiles::notes((string) file_get_contents(dirname(__DIR__, 2) . '/CHANGELOG.md'), 'Unreleased') !== null || ReleaseFiles::notes((string) file_get_contents(dirname(__DIR__, 2) . '/CHANGELOG.md'), $conf['version']) !== null, 'release: CHANGELOG.md has an Unreleased or a version section');
 
     // ---------------------------------------------------------------- static files
     $sf = new StaticFiles("$work/public");
