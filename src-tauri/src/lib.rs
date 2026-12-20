@@ -202,7 +202,10 @@ fn open_site(app: &AppHandle, file: &Path) -> Result<(), String> {
         .min_inner_size(720.0, 480.0)
         .build();
     let window = match window {
-        Ok(w) => w,
+        Ok(w) => {
+            pin_theme(&w);
+            w
+        }
         Err(e) => {
             let mut server = server;
             let _ = server.kill();
@@ -262,8 +265,9 @@ fn open_view(app: &AppHandle, url: tauri::Url, origin: String) {
             })
             .inner_size(1280.0, 860.0)
             .build();
-        if let Err(e) = built {
-            error(&app, "The page could not be opened", &e.to_string());
+        match built {
+            Ok(w) => pin_theme(&w),
+            Err(e) => error(&app, "The page could not be opened", &e.to_string()),
         }
     });
 }
@@ -345,6 +349,7 @@ fn show_start(app: &AppHandle) {
     else {
         return;
     };
+    pin_theme(&window);
     // a .lou file or a site zip dropped on the start window opens it (site windows leave drops to the admin, which
     // takes pictures and files that way)
     let drop_app = app.clone();
@@ -656,7 +661,7 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             "Lou Desktop",
             true,
             &[
-                &PredefinedMenuItem::about(app, None, None)?,
+                &MenuItem::with_id(app, "about", "About Lou Desktop", true, None::<&str>)?,
                 &PredefinedMenuItem::separator(app)?,
                 &PredefinedMenuItem::hide(app, None)?,
                 &PredefinedMenuItem::quit(app, None)?,
@@ -665,7 +670,10 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         return Menu::with_items(app, &[&about, &file, &edit, &view]);
     }
     #[allow(unreachable_code)]
-    Menu::with_items(app, &[&file, &edit, &view])
+    {
+        let help = Submenu::with_items(app, "Help", true, &[&MenuItem::with_id(app, "about", "About Lou Desktop", true, None::<&str>)?])?;
+        Menu::with_items(app, &[&file, &edit, &view, &help])
+    }
 }
 
 fn on_menu(app: &AppHandle, id: &str) {
@@ -704,6 +712,14 @@ fn on_menu(app: &AppHandle, id: &str) {
             }
         }
         "quit" => app.exit(0),
+        "about" => {
+            let app = app.clone();
+            std::thread::spawn(move || {
+                let core = php(&app).and_then(|p| p.run(&[OsStr::new("core")])).unwrap_or(Value::Null);
+                let text = about_text(&app.package_info().version.to_string(), &core, update_channel());
+                app.dialog().message(text).title("About Lou Desktop").kind(MessageDialogKind::Info).show(|_| {});
+            });
+        }
         "reload" => {
             if let Some(label) = focused_site(app) {
                 if let Some(w) = app.get_webview_window(&label) {
@@ -713,6 +729,33 @@ fn on_menu(app: &AppHandle, id: &str) {
         }
         _ => {}
     }
+}
+
+/// The versions in use, for Help → About: the app, the Lou that sites open with, and how updates come.
+fn about_text(app_version: &str, core: &Value, channel: &str) -> String {
+    let lou = match core["version"].as_str() {
+        Some(v) if core["source"] == "updated" => format!("Lou {v} (a fix downloaded after the app came out)"),
+        Some(v) => format!("Lou {v}"),
+        None => "Lou: the version could not be read".to_string(),
+    };
+    let updates = match channel {
+        "portable" => "Updates: with Scoop (scoop update lou-desktop) or a new zip.",
+        "package" => "Updates: install the new .deb package.",
+        _ => "Updates: Lou Desktop updates itself (Check for updates in the start window).",
+    };
+    format!("Lou Desktop {app_version}\n{lou}\n\n{updates}")
+}
+
+/// Windows: the menu bar draws itself dark only while Windows says dark mode applies to the window, which it can stop
+/// saying after a resize (the bar then turns light under a dark title bar). Naming the window's theme explicitly keeps
+/// the bar in step with the title bar. A system theme switch reaches windows opened after it.
+fn pin_theme(w: &tauri::WebviewWindow) {
+    #[cfg(windows)]
+    if let Ok(theme) = w.theme() {
+        let _ = w.set_theme(Some(theme));
+    }
+    #[cfg(not(windows))]
+    let _ = w;
 }
 
 /// Site files named on the command line (Windows and Linux "Open with", and a second launch).
@@ -812,4 +855,19 @@ pub fn run() {
         }
         _ => {}
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn about_names_both_versions() {
+        let t = about_text("0.1.0", &json!({"ok": true, "version": "0.13.0", "source": "bundled"}), "portable");
+        assert!(t.starts_with("Lou Desktop 0.1.0\nLou 0.13.0\n"), "{t}");
+        assert!(t.contains("Scoop"), "{t}");
+        let t = about_text("0.1.0", &json!({"ok": true, "version": "0.13.1", "source": "updated"}), "app");
+        assert!(t.contains("Lou 0.13.1 (a fix downloaded"), "{t}");
+        assert!(about_text("0.1.0", &Value::Null, "app").contains("could not be read"));
+    }
 }
