@@ -138,6 +138,8 @@ document.getElementById('check').addEventListener('click', checkCore);
 document.getElementById('new').addEventListener('click', () => invoke('new_dialog'));
 document.getElementById('open').addEventListener('click', () => invoke('open_dialog'));
 window.__TAURI__.event.listen('recent-changed', showRecent);
+// the app tells the page while a site is dragged over the window, so it can show where to drop it
+window.__TAURI__.event.listen('drop-hover', (e) => document.body.classList.toggle('dropping', e.payload === true));
 showRecent();
 showApp();
 showCore();

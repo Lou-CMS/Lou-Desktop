@@ -77,6 +77,15 @@ try {
     check(str_contains($r['headers']['Set-Cookie'], 'HttpOnly') && str_contains($r['headers']['Set-Cookie'], 'SameSite=Strict'), 'gate: cookie is HttpOnly + Strict');
     check($gate->check('127.0.0.1:4000', '/a', [Gate::PARAM => 'wrong'], [])['status'] === 403, 'gate: wrong key in the address is refused');
     throws(static fn () => new Gate('short', 1), 'gate: short key is refused');
+    $view = str_repeat('v', 64);
+    $vgate = new Gate($key, 4000, $view);
+    $r = $vgate->check('127.0.0.1:4000', '/about/', [Gate::VIEW_PARAM => $view], []);
+    check($r['status'] === 303 && str_starts_with($r['headers']['Set-Cookie'], Gate::VIEW_COOKIE . '=') && $r['headers']['Location'] === '/about/', 'gate: the view key sets the view cookie');
+    check($vgate->check('127.0.0.1:4000', '/x', [], [Gate::VIEW_COOKIE => $view]) === null && $vgate->viewOnly([Gate::VIEW_COOKIE => $view]), 'gate: the view cookie sees the site, view only');
+    check(!$vgate->viewOnly([Gate::COOKIE => $key, Gate::VIEW_COOKIE => $view]), 'gate: the app\'s window is not view only');
+    check($gate->check('127.0.0.1:4000', '/x', [], [Gate::VIEW_COOKIE => ''])['status'] === 403 && $gate->check('127.0.0.1:4000', '/x', [Gate::VIEW_PARAM => ''], [])['status'] === 403, 'gate: no view key, no view access');
+    check($vgate->check('127.0.0.1:4000', '/x', [], [Gate::VIEW_COOKIE => $key])['status'] === 403 && $vgate->check('127.0.0.1:4000', '/x', [Gate::VIEW_PARAM => 'wrong'], [])['status'] === 403, 'gate: a wrong view key is refused');
+    throws(static fn () => new Gate($key, 1, $key), 'gate: the view key differs from the app key');
 
     // ---------------------------------------------------------------- paths
     foreach (['site/a.json', 'site/a b/c.png', '.lou/site.json'] as $p) {
@@ -849,9 +858,10 @@ try {
         return (int) substr((string) strrchr((string) $name, ':'), 1);
     })();
     $key = bin2hex(random_bytes(32));
+    $viewKey = bin2hex(random_bytes(32));
     $t = hrtime(true);
     Files::ensureDir("$work/var/desktop-docroot");
-    $env = getenv() + ['LOU_DESKTOP_SITE' => $work, 'LOU_DESKTOP_KEY' => $key, 'LOU_DESKTOP_PORT' => (string) $port, 'LOU_DESKTOP_CORE' => LOU_DESKTOP_CORE];
+    $env = getenv() + ['LOU_DESKTOP_SITE' => $work, 'LOU_DESKTOP_KEY' => $key, 'LOU_DESKTOP_VIEW_KEY' => $viewKey, 'LOU_DESKTOP_PORT' => (string) $port, 'LOU_DESKTOP_CORE' => LOU_DESKTOP_CORE];
     $ini = php_ini_loaded_file() === false ? ['-n'] : [];
     $proc = proc_open(array_merge([PHP_BINARY], $ini, ['-d', 'display_errors=0', '-S', "127.0.0.1:$port", '-t', "$work/var/desktop-docroot", dirname(__DIR__) . '/router.php']),
         [0 => ['file', PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null', 'r'], 1 => ['file', "$tmp/server.log", 'a'], 2 => ['file', "$tmp/server.log", 'a']], $pipes, $work, $env);
@@ -919,6 +929,13 @@ try {
     check($http('GET', '/' . trim((string) (new WorkingCopy($work))->app()->config['endpoint_dir'], '/') . '/mcp.php', $cookie())['status'] === 404, 'server: no MCP endpoint');
     check($http('GET', '/../site/config.php', $cookie())['status'] === 404, 'server: no way out of public/');
     check($http('GET', '/nope/', $cookie())['status'] === 404, 'server: missing page is a 404');
+    // "Open the site in your browser": the view key shows the site, never the admin
+    $v = $http('GET', '/?' . Gate::VIEW_PARAM . "=$viewKey");
+    check($v['status'] === 303 && isset($v['cookies'][Gate::VIEW_COOKIE]), 'server: the view key becomes a view cookie');
+    $viewer = ['Cookie' => Gate::VIEW_COOKIE . '=' . ($v['cookies'][Gate::VIEW_COOKIE] ?? '')];
+    check($http('GET', '/', $viewer)['status'] === 200, 'server: a browser with the view cookie sees the site');
+    $va = $http('GET', $admin, $viewer);
+    check($va['status'] === 403 && !str_contains($va['body'], '<form'), 'server: but not the admin');
 
     // a rebuild of the local site from the dashboard, a real POST through Lou's CSRF check
     preg_match('/data-csrf="([^"]+)"/', $dash['body'], $m);

@@ -103,7 +103,7 @@ impl Php {
 
     /// Start the local server of one site window on 127.0.0.1 and wait until it answers.
     /// `secrets`: "<broker port> <token>" for this site's secrets (secrets.rs), if the broker runs.
-    pub fn serve(&self, work: &Path, key: &str, secrets: Option<&str>) -> Result<(Child, u16, u128), String> {
+    pub fn serve(&self, work: &Path, key: &str, view_key: &str, secrets: Option<&str>) -> Result<(Child, u16, u128), String> {
         let started = Instant::now();
         let port = free_port()?;
         let docroot = work.join("var").join("desktop-docroot");
@@ -120,6 +120,7 @@ impl Php {
             .current_dir(work)
             .env("LOU_DESKTOP_SITE", work)
             .env("LOU_DESKTOP_KEY", key)
+            .env("LOU_DESKTOP_VIEW_KEY", view_key)
             .env("LOU_DESKTOP_PORT", port.to_string())
             .stdout(Stdio::null())
             .stderr(Stdio::from(log));

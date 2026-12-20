@@ -26,7 +26,7 @@ require __DIR__ . '/autoload.php';
 header_remove('X-Powered-By');
 
 $root = (string) getenv('LOU_DESKTOP_SITE');
-$gate = new Gate((string) getenv('LOU_DESKTOP_KEY'), (int) getenv('LOU_DESKTOP_PORT'));
+$gate = new Gate((string) getenv('LOU_DESKTOP_KEY'), (int) getenv('LOU_DESKTOP_PORT'), (string) getenv('LOU_DESKTOP_VIEW_KEY'));
 $path = explode('?', (string) ($_SERVER['REQUEST_URI'] ?? '/'), 2)[0];
 
 $deny = $gate->check((string) ($_SERVER['HTTP_HOST'] ?? ''), $path, $_GET, $_COOKIE);
@@ -42,6 +42,14 @@ if ($deny !== null) {
 \Lou\Problems\ErrorHandler::install($root, 'admin');
 $app = new App($root);
 $admin = $app->adminPath();
+
+if ($path === $admin && $gate->viewOnly($_COOKIE)) {
+    // a browser opened with "Open the site in your browser" sees the site, never the admin
+    http_response_code(403);
+    header('Content-Type: text/plain; charset=utf-8');
+    echo "The admin opens only in Lou Desktop's own window.\n";
+    return true;
+}
 
 if ($path === $admin) {
     try {

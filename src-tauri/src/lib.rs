@@ -20,7 +20,7 @@ use std::time::Instant;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
-use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, DragDropEvent, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tauri_plugin_updater::UpdaterExt;
 
@@ -37,6 +37,8 @@ struct Site {
     name: String,
     /// this window's token for the secrets broker
     secrets_token: Option<String>,
+    /// the local site for the person's own browser (with the view key: the site, never the admin)
+    browser_url: String,
 }
 
 /// The secrets broker (secrets.rs), when it could start.
@@ -146,6 +148,7 @@ fn open_site(app: &AppHandle, file: &Path) -> Result<(), String> {
     let name = opened["name"].as_str().unwrap_or("Untitled site").to_string();
     let admin = opened["admin"].as_str().unwrap_or("/_lou/admin.php").to_string();
     let key = php::new_key();
+    let view_key = php::new_key();
     // the site's own secrets only: the token is tied to the site id in its .lou/site.json
     let broker = app.state::<Secrets>().0.clone();
     let token = match (&broker, opened["id"].as_str()) {
@@ -156,7 +159,7 @@ fn open_site(app: &AppHandle, file: &Path) -> Result<(), String> {
         (Some(b), Some(t)) => Some(format!("{} {t}", b.port)),
         _ => None,
     };
-    let (server, port, server_ms) = match php.serve(&work, &key, secrets_env.as_deref()) {
+    let (server, port, server_ms) = match php.serve(&work, &key, &view_key, secrets_env.as_deref()) {
         Ok(v) => v,
         Err(e) => {
             forget_token(app, &token);
@@ -174,6 +177,9 @@ fn open_site(app: &AppHandle, file: &Path) -> Result<(), String> {
     let (nav_app, nav_origin, new_app, new_origin) = (app.clone(), origin.clone(), app.clone(), origin.clone());
     let window = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url.parse().map_err(|e| format!("{e}"))?))
         .title(format!("{name}{TITLE_SUFFIX}"))
+        // dropped files go to the page (the admin's media uploads), not to the app: on Windows the app's own
+        // drop handling would keep them from the page
+        .disable_drag_drop_handler()
         // the window stays on its own local server; links to anywhere else open in the person's browser
         .on_navigation(move |u| {
             if same_origin(u, &nav_origin) {
@@ -182,14 +188,15 @@ fn open_site(app: &AppHandle, file: &Path) -> Result<(), String> {
             open_outside(&nav_app, u);
             false
         })
-        // "View the live site" and other new-tab links to the local site open a second window (same cookies)
+        // "View the live site" and other new-tab links to the local site open a second window of ours (same
+        // cookies, so the local server lets it in); letting the webview make its own popup does nothing on Windows
         .on_new_window(move |u, _| {
             if same_origin(&u, &new_origin) {
-                tauri::webview::NewWindowResponse::Allow
+                open_view(&new_app, u, new_origin.clone());
             } else {
                 open_outside(&new_app, &u);
-                tauri::webview::NewWindowResponse::Deny
             }
+            tauri::webview::NewWindowResponse::Deny
         })
         .inner_size(1280.0, 860.0)
         .min_inner_size(720.0, 480.0)
@@ -203,7 +210,14 @@ fn open_site(app: &AppHandle, file: &Path) -> Result<(), String> {
             return Err(format!("Cannot open a window: {e}"));
         }
     };
-    sites.open.lock().unwrap().insert(label.clone(), Site { file: file.clone(), work, server, name: name.clone(), secrets_token: token });
+    sites.open.lock().unwrap().insert(label.clone(), Site {
+        file: file.clone(),
+        work,
+        server,
+        name: name.clone(),
+        secrets_token: token,
+        browser_url: format!("http://127.0.0.1:{port}/?lou-desktop-view={view_key}"),
+    });
     remember(app, &file, &name);
     let _ = app.emit("recent-changed", ());
     on_close(&window);
@@ -219,6 +233,39 @@ fn forget_token(app: &AppHandle, token: &Option<String>) {
     if let (Some(b), Some(t)) = (&app.state::<Secrets>().0, token) {
         b.forget(t);
     }
+}
+
+/// A window for a page of the local site (the site itself, a preview), opened from a site window.
+fn open_view(app: &AppHandle, url: tauri::Url, origin: String) {
+    static VIEWS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let app = app.clone();
+    // not inside the webview's callback: building a window there can wait on the webview that is asking
+    std::thread::spawn(move || {
+        let label = format!("view-{}", VIEWS.fetch_add(1, Ordering::SeqCst));
+        let (nav_app, new_app, new_origin) = (app.clone(), app.clone(), origin.clone());
+        let built = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(url))
+            .title("Lou Desktop")
+            .on_navigation(move |u| {
+                if same_origin(u, &origin) {
+                    return true;
+                }
+                open_outside(&nav_app, u);
+                false
+            })
+            .on_new_window(move |u, _| {
+                if same_origin(&u, &new_origin) {
+                    open_view(&new_app, u, new_origin.clone());
+                } else {
+                    open_outside(&new_app, &u);
+                }
+                tauri::webview::NewWindowResponse::Deny
+            })
+            .inner_size(1280.0, 860.0)
+            .build();
+        if let Err(e) = built {
+            error(&app, "The page could not be opened", &e.to_string());
+        }
+    });
 }
 
 fn same_origin(u: &tauri::Url, origin: &str) -> bool {
@@ -290,11 +337,44 @@ fn show_start(app: &AppHandle) {
         let _ = w.set_focus();
         return;
     }
-    let _ = WebviewWindowBuilder::new(app, START, WebviewUrl::App("index.html".into()))
+    let Ok(window) = WebviewWindowBuilder::new(app, START, WebviewUrl::App("index.html".into()))
         .title("Lou Desktop")
         .inner_size(720.0, 560.0)
         .resizable(true)
-        .build();
+        .build()
+    else {
+        return;
+    };
+    // a .lou file or a site zip dropped on the start window opens it (site windows leave drops to the admin, which
+    // takes pictures and files that way)
+    let drop_app = app.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::DragDrop(drop) = event {
+            match drop {
+                DragDropEvent::Enter { paths, .. } => {
+                    let _ = drop_app.emit_to(START, "drop-hover", paths.iter().any(|p| openable(p)));
+                }
+                DragDropEvent::Leave => {
+                    let _ = drop_app.emit_to(START, "drop-hover", false);
+                }
+                DragDropEvent::Drop { paths, .. } => {
+                    let _ = drop_app.emit_to(START, "drop-hover", false);
+                    let files: Vec<PathBuf> = paths.iter().filter(|p| openable(p)).cloned().collect();
+                    if files.is_empty() {
+                        error(&drop_app, "Nothing to open", "Drop a Lou site (.lou file) or a site zip (a Lou backup or a site download).");
+                    } else {
+                        open_all(&drop_app, files);
+                    }
+                }
+                _ => {}
+            }
+        }
+    });
+}
+
+/// What can be dropped on the start window: a site file, or a zip to import.
+fn openable(p: &Path) -> bool {
+    p.is_file() && (is_site_file(p) || p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")))
 }
 
 /// The site window in front, if the window in front is one.
@@ -560,7 +640,15 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &PredefinedMenuItem::select_all(app, None)?,
         ],
     )?;
-    let view = Submenu::with_items(app, "View", true, &[&MenuItem::with_id(app, "reload", "Reload", true, Some("CmdOrCtrl+R"))?])?;
+    let view = Submenu::with_items(
+        app,
+        "View",
+        true,
+        &[
+            &MenuItem::with_id(app, "reload", "Reload", true, Some("CmdOrCtrl+R"))?,
+            &MenuItem::with_id(app, "browser", "Open the site in your browser", true, Some("CmdOrCtrl+Shift+B"))?,
+        ],
+    )?;
     #[cfg(target_os = "macos")]
     {
         let about = Submenu::with_items(
@@ -603,6 +691,16 @@ fn on_menu(app: &AppHandle, id: &str) {
         "close" => {
             if let Some(w) = app.webview_windows().into_values().find(|w| w.is_focused().unwrap_or(false)) {
                 let _ = w.close();
+            }
+        }
+        "browser" => {
+            let url = focused_site(app).and_then(|l| app.state::<Sites>().open.lock().unwrap().get(&l).map(|s| s.browser_url.clone()));
+            match url {
+                Some(u) => {
+                    use tauri_plugin_opener::OpenerExt;
+                    let _ = app.opener().open_url(u, None::<&str>);
+                }
+                None => error(app, "No site in front", "Open a site first, then use this from its window."),
             }
         }
         "quit" => app.exit(0),
