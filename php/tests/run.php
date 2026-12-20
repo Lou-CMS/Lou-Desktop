@@ -952,7 +952,8 @@ try {
     // the Publish screen (Lou Desktop's local plugin) and a publish started from it
     check(str_contains($dash['body'], 'r=publish'), 'publish: in the admin menu');
     $pub = $http('GET', "$admin?r=publish", $cookie());
-    check($pub['status'] === 200 && str_contains($pub['body'], 'Publish to the web'), 'publish: the screen opens');
+    check($pub['status'] === 200 && str_contains($pub['body'], 'Publish to the web'), 'publish: the screen opens (got ' . $pub['status'] . ': '
+        . substr(trim((string) preg_replace('/\s+/', ' ', strip_tags((string) preg_replace('#<(script|style|nav)\b.*?</\1>#s', '', $pub['body'])))), 0, 400) . ')');
     $csrfTok = rawurlencode($m[1] ?? '');
     $origin = ['Origin' => "http://127.0.0.1:$port"];
     $webOut = "$tmp/published-from-admin";
