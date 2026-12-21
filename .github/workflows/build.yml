@@ -7,9 +7,13 @@ name: Build
 # SHA256SUMS, latest.json (what installed apps check for updates) and the Scoop manifest. Nobody pushes tags.
 # The update files are signed with the TAURI_SIGNING_PRIVATE_KEY secret; without it there are no update files
 # and no release.
+#
+# Static PHP takes 15 to 30 minutes to build, so each one built is kept as an asset of the "static-php" pre-release
+# (named after craft.yml's hash) and later builds download it; it's built again only when craft.yml changes.
+# Branches build through their pull request only, so a push doesn't build the same commit twice.
 on:
   push:
-    branches: [main, 'claude/**']
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -56,18 +60,28 @@ jobs:
       # macOS: run on Big Sur and later, not only on the runner's version
       MACOSX_DEPLOYMENT_TARGET: '11.0'
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           submodules: true
 
       # ------------------------------------------------------------ static PHP
-      - name: Cache static PHP
+      # the one built before for this craft.yml, from the static-php pre-release (see the top of this file)
+      - name: Get static PHP
         id: php-cache
-        uses: actions/cache@v4
-        with:
-          path: php-build/out
-          key: php-${{ matrix.name }}-${{ hashFiles('php-build/craft.yml') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          name="php-${{ matrix.name }}-$(sha256sum php-build/craft.yml | cut -c1-16)$EXE"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          mkdir -p php-build/out
+          if gh release download static-php --repo "$GITHUB_REPOSITORY" --pattern "$name" --dir php-build/out 2>/dev/null; then
+            mv "php-build/out/$name" "php-build/out/php$EXE"
+            chmod +x "php-build/out/php$EXE"
+            echo "cache-hit=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::No $name yet: building static PHP"
+          fi
 
       - name: Build static PHP
         if: steps.php-cache.outputs.cache-hit != 'true' && !startsWith(matrix.os, 'windows')
@@ -100,6 +114,21 @@ jobs:
           "PHP_BUILD_SECONDS=$([int]((Get-Date) - $start).TotalSeconds)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           New-Item -ItemType Directory -Force out | Out-Null
           Copy-Item buildroot\bin\php.exe out\php.exe
+
+      # kept for later builds by the store-php job (this job can't write releases)
+      - name: Keep the new static PHP
+        if: steps.php-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p php-new
+          cp "php-build/out/php$EXE" "php-new/${{ steps.php-cache.outputs.name }}"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.php-cache.outputs.cache-hit != 'true'
+        with:
+          name: static-php-${{ matrix.name }}
+          if-no-files-found: error
+          retention-days: 3
+          path: php-new/
 
       - name: Ad-hoc sign PHP (macOS)
         if: startsWith(matrix.os, 'macos')
@@ -149,8 +178,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
 
-      - name: Cache Rust
-        uses: actions/cache@v4
+      # restored everywhere, saved only from main: branch caches (GBs each) filled the 10 GB limit and pushed out
+      # everything else; pull requests read main's
+      - name: Restore the Rust cache
+        id: rust-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/bin/cargo-tauri*
@@ -183,6 +215,16 @@ jobs:
           start=$(date +%s)
           cargo tauri build --bundles ${{ matrix.bundles }} "${updater[@]}"
           echo "APP_BUILD_SECONDS=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
+
+      - name: Save the Rust cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/bin/cargo-tauri*
+            ~/.cargo/registry
+            src-tauri/target
+          key: rust-${{ matrix.name }}-${{ hashFiles('src-tauri/Cargo.lock') }}
 
       - name: Release files
         run: |
@@ -250,13 +292,41 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lou-desktop-${{ matrix.name }}
           if-no-files-found: error
           path: |
             dist/
             timings.json
+
+  # static PHP built in this run goes to the static-php pre-release, for later builds to download
+  store-php:
+    name: store static PHP
+    needs: build
+    if: always() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write   # assets of the static-php pre-release
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: static-php-*
+          path: php-new
+          merge-multiple: true
+
+      - name: Upload to the static-php pre-release
+        run: |
+          shopt -s nullglob
+          files=(php-new/*)
+          if [ ${#files[@]} -eq 0 ]; then echo "Nothing new"; exit 0; fi
+          gh release view static-php --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 \
+            || gh release create static-php --repo "$GITHUB_REPOSITORY" --prerelease --target "$GITHUB_SHA" \
+                 --title "Static PHP (build cache)" \
+                 --notes "Static PHP builds kept for Lou Desktop's CI, named after php-build/craft.yml's hash. Not a release of Lou Desktop."
+          gh release upload static-php --repo "$GITHUB_REPOSITORY" --clobber "${files[@]}"
 
   release:
     name: release
@@ -268,7 +338,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -287,7 +357,7 @@ jobs:
             echo "release=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: steps.check.outputs.release == 'true'
         with:
           pattern: lou-desktop-*

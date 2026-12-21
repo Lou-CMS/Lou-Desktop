@@ -93,6 +93,11 @@ From the [latest release](https://github.com/Lou-CMS/Lou-Desktop/releases/latest
 | macOS 11+ Intel | `…_macos-x64.dmg` |
 | Linux x64 | `…_linux-x64.AppImage`, or `…_linux-x64.deb` (needs `libwebkit2gtk-4.1-0`) |
 
+On Windows, Lou Desktop runs in Microsoft Edge WebView2. Windows 10 and 11 normally have it; LTSC and N editions
+don't. The installer adds it when it's missing, but the portable zip and Scoop can't: there, install the Evergreen
+WebView2 Runtime from Microsoft first, as administrator so it works for every account (the app says so if it's
+missing).
+
 With [Scoop](https://scoop.sh) on Windows:
 
 ```sh
@@ -108,6 +113,12 @@ and the AppImage download it, check its signature (Tauri's updater, ed25519 key;
 `.deb` don't update themselves: Scoop, a new zip or a new package does. Lou fixes of the bundled line still come in
 between, from Lou's own signed releases.
 
+## Known issues
+
+- **Windows 10: the menu bar can turn light in dark mode** after the window is resized. It starts dark, and stays
+  dark on some machines (a Windows 10 LTSC VM) but not others with the same Windows. The app names each window's
+  theme and repaints the bar after a resize, which wasn't enough everywhere. The menus still work.
+
 ## Releases
 
 A release is a version bump merged to main, like Lou's: set the version in `src-tauri/tauri.conf.json` and
@@ -116,6 +127,9 @@ On that push the workflow's release job tags `v<version>` and publishes a GitHub
 portable zip, the update files with their signatures, `latest.json` (what installed apps read),
 `SHA256SUMS` and the Scoop manifest, which it also commits to `bucket/lou-desktop.json` on main. Nobody pushes
 tags. The release notes are the version's changelog section (`php php/release.php notes`).
+
+Test builds handed out before a release bump the patch version too (0.1.1, 0.1.2, …), so the version in the
+window title always names one build. While the changelog says `## Unreleased`, nothing is released.
 
 The update files are signed with the `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
 secrets; the matching public key is `plugins.updater.pubkey` in `src-tauri/tauri.conf.json`. Make the pair on your
