@@ -954,6 +954,12 @@ try {
     $pub = $http('GET', "$admin?r=publish", $cookie());
     check($pub['status'] === 200 && str_contains($pub['body'], 'Publish to the web'), 'publish: the screen opens (got ' . $pub['status'] . ': '
         . substr(trim((string) preg_replace('/\s+/', ' ', strip_tags((string) preg_replace('#<(script|style|nav)\b.*?</\1>#s', '', $pub['body'])))), 0, 400) . ')');
+    if ($pub['status'] !== 200) {
+        // the problem log holds the exception behind a 500
+        foreach (glob("$work/var/logs/*") ?: [] as $f) {
+            fwrite(STDERR, "--- $f\n" . substr((string) file_get_contents($f), -4000) . "\n");
+        }
+    }
     $csrfTok = rawurlencode($m[1] ?? '');
     $origin = ['Origin' => "http://127.0.0.1:$port"];
     $webOut = "$tmp/published-from-admin";
