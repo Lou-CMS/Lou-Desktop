@@ -12,7 +12,8 @@ files to any web host.
 ### New
 
 - Sites are single `.lou` files (double-click to open), or folders. One window per site.
-- Import a site zip or a backup from a Lou server; export the website as a zip for any host or for a Lou server.
+- Import a site zip or a backup from a Lou server; export the website as a zip for any host. A .lou file holds the
+  same site/ folder a Lou server uses, so it can be uploaded as the site zip when installing Lou on a server.
 - The same Lou admin as on a server, without logging in. Lou fixes of the bundled line come from Lou's signed
   releases (Check for updates).
 - Publish to a folder, a zip file, FTP/FTPS, SFTP, GitHub Pages, GitLab Pages, Netlify or Cloudflare Pages. Only
