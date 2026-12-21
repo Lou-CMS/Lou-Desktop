@@ -28,6 +28,8 @@ getrandom = "0.2"
 keyring = { version = "3.6", features = ["apple-native", "windows-native", "async-secret-service", "tokio", "crypto-rust"] }
 
 [target.'cfg(windows)'.dependencies]
+# webview_version(): tell the person when Microsoft Edge WebView2 is missing (portable zip on LTSC or N editions)
+tauri-runtime-wry = "2"
 # DrawMenuBar: repaint the dark menu bar after a resize (see pin_theme in lib.rs)
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 

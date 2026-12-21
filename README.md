@@ -93,6 +93,10 @@ From the [latest release](https://github.com/Lou-CMS/Lou-Desktop/releases/latest
 | macOS 11+ Intel | `…_macos-x64.dmg` |
 | Linux x64 | `…_linux-x64.AppImage`, or `…_linux-x64.deb` (needs `libwebkit2gtk-4.1-0`) |
 
+On Windows, Lou Desktop runs in Microsoft Edge WebView2. Windows 10 and 11 normally have it; LTSC and N editions
+don't. The installer adds it when it's missing, but the portable zip and Scoop can't: there, install the Evergreen
+WebView2 Runtime from Microsoft first (the app says so if it's missing).
+
 With [Scoop](https://scoop.sh) on Windows:
 
 ```sh

@@ -818,6 +818,20 @@ fn pin_theme(w: &tauri::WebviewWindow) {
     let _ = w;
 }
 
+#[cfg(windows)]
+fn missing_webview2() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let text = wide(
+        "Lou Desktop needs Microsoft Edge WebView2, which this copy of Windows doesn't have.\n\n\
+         Install the \"Evergreen\" WebView2 Runtime from Microsoft (search for \"WebView2 Runtime download\"), \
+         then start Lou Desktop again. The Lou Desktop installer adds it by itself.",
+    );
+    let title = wide("Lou Desktop can't start");
+    // SAFETY: both strings are NUL-terminated UTF-16 that outlive the call; no owner window
+    unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR) };
+}
+
 /// Site files named on the command line (Windows and Linux "Open with", and a second launch).
 fn files_in(args: &[String], cwd: &Path) -> Vec<PathBuf> {
     args.iter()
@@ -842,6 +856,13 @@ fn open_all(app: &AppHandle, files: Vec<PathBuf>) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // the installer adds WebView2 when it's missing; the portable zip and Scoop can't, and without it the app would
+    // close without a word (Windows 10 LTSC and N editions don't come with it)
+    #[cfg(windows)]
+    if tauri_runtime_wry::webview_version().is_err() {
+        missing_webview2();
+        return;
+    }
     let app = tauri::Builder::default()
         // a second launch (double-clicking another .lou file) hands its files to this one and quits
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {

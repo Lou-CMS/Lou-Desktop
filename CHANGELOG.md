@@ -27,4 +27,5 @@ files to any web host.
 - Closing the last site window quits Lou Desktop.
 - A tidier start window: recent sites show when they were opened; updates are one quiet line, with a card only
   when there is something to install (portable copies get the Scoop command and a download link).
+- On Windows without WebView2 (LTSC, N editions), the portable app says what's missing instead of closing silently.
 - Comes with Lou 0.13.0.
