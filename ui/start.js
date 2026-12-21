@@ -48,13 +48,68 @@ async function showRecent() {
     if (site.exists) {
       b.addEventListener('click', () => invoke('open_recent', { path: site.path }));
     } else {
+      // not `disabled`: a disabled button gets no right click, and a missing site is the one to remove
       li.className = 'missing';
-      b.disabled = true;
+      b.setAttribute('aria-disabled', 'true');
     }
+    b.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      siteMenu(site, b, e.clientX, e.clientY);
+    });
     ul.append(li);
   }
   document.getElementById('recent-box').hidden = list.length === 0;
 }
+
+// right click (or the menu key) on a recent site: open, show in folder, remove from the list
+let openMenu = null;
+
+function closeMenu(focusBack) {
+  if (!openMenu) return;
+  const { menu, from } = openMenu;
+  openMenu = null;
+  menu.remove();
+  if (focusBack) from.focus();
+}
+
+function siteMenu(site, from, x, y) {
+  closeMenu(false);
+  const item = (text, run, enabled = true) => {
+    const b = el('button', { type: 'button', role: 'menuitem', disabled: !enabled }, text);
+    b.addEventListener('click', () => { closeMenu(true); run(); });
+    return b;
+  };
+  const menu = el('div', { className: 'menu', role: 'menu', ariaLabel: site.name },
+    item('Open', () => invoke('open_recent', { path: site.path }), site.exists),
+    item('Show in folder', () => invoke('show_recent', { path: site.path }).catch(() => {}), site.exists),
+    el('hr'),
+    item('Remove from list', () => invoke('forget_recent', { path: site.path })));
+  document.body.append(menu);
+  // the menu key opens it at the item, a click where the pointer is; either way inside the window
+  if (!x && !y) { const r = from.getBoundingClientRect(); x = r.left + 24; y = r.bottom - 8; }
+  menu.style.left = Math.min(x, innerWidth - menu.offsetWidth - 8) + 'px';
+  menu.style.top = Math.min(y, innerHeight - menu.offsetHeight - 8) + 'px';
+  openMenu = { menu, from };
+  const items = [...menu.querySelectorAll('button:not(:disabled)')];
+  items[0].focus();
+  menu.addEventListener('keydown', (e) => {
+    const i = items.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length].focus();
+    } else if (e.key === 'Escape' || e.key === 'Tab') {
+      e.preventDefault();
+      closeMenu(true);
+    }
+  });
+}
+
+addEventListener('mousedown', (e) => { if (openMenu && !openMenu.menu.contains(e.target)) closeMenu(false); });
+addEventListener('blur', () => closeMenu(false));
+addEventListener('resize', () => closeMenu(false));
+document.addEventListener('scroll', () => closeMenu(false), true);
+// the webview's own menu (Back, Refresh, Save as, Print) means nothing here; text fields keep theirs
+addEventListener('contextmenu', (e) => { if (!e.target.closest('input, textarea, code, pre')) e.preventDefault(); });
 
 // ------------------------------------------------------------------ updates
 // One quiet line in the footer; a card above the recent sites only when there is something to do.

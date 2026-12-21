@@ -199,6 +199,9 @@ fn recent(app: &AppHandle) -> Vec<Value> {
         .ok()
         .and_then(|s| serde_json::from_str::<Vec<Value>>(&s).ok())
         .unwrap_or_default()
+        .into_iter()
+        .take(RECENT_MAX)
+        .collect()
 }
 
 fn remember(app: &AppHandle, file: &Path, name: &str) {
@@ -206,9 +209,16 @@ fn remember(app: &AppHandle, file: &Path, name: &str) {
     let mut list: Vec<Value> = recent(app).into_iter().filter(|v| v["path"].as_str() != Some(&path)).collect();
     let opened = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     list.insert(0, json!({ "path": path, "name": name, "opened": opened }));
-    list.truncate(10);
+    list.truncate(RECENT_MAX);
+    save_recent(app, &list);
+}
+
+/// How many sites the start window lists.
+const RECENT_MAX: usize = 5;
+
+fn save_recent(app: &AppHandle, list: &[Value]) {
     let _ = std::fs::create_dir_all(data_dir(app));
-    let _ = std::fs::write(recent_file(app), serde_json::to_string_pretty(&list).unwrap_or_default());
+    let _ = std::fs::write(recent_file(app), serde_json::to_string_pretty(list).unwrap_or_default());
 }
 
 // ---------------------------------------------------------------- opening, saving, closing
@@ -667,6 +677,25 @@ fn recent_sites(app: AppHandle) -> Vec<Value> {
         .collect()
 }
 
+/// Right click → Remove from list (the site file itself stays where it is).
+#[tauri::command]
+fn forget_recent(app: AppHandle, path: String) {
+    let list: Vec<Value> = recent(&app).into_iter().filter(|v| v["path"].as_str() != Some(&path)).collect();
+    save_recent(&app, &list);
+    let _ = app.emit("recent-changed", ());
+}
+
+/// Right click → Show in folder: the system's file manager with the site file selected.
+#[tauri::command]
+fn show_recent(app: AppHandle, path: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    // only paths from the list, so the start window can't point the file manager anywhere else
+    if !recent(&app).iter().any(|v| v["path"].as_str() == Some(&path)) {
+        return Err("Not a recent site.".into());
+    }
+    app.opener().reveal_item_in_dir(&path).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn open_dialog(app: AppHandle) {
     pick_and_open(app);
@@ -1026,7 +1055,7 @@ fn run(context: tauri::Context<tauri::Wry>) {
         .manage(Secrets(secrets::Broker::start(Box::new(secrets::Keychain)).ok()))
         .invoke_handler(tauri::generate_handler![
             recent_sites, open_dialog, new_dialog, open_recent, core_status, core_check, core_update, app_status, app_check, app_update, open_releases,
-            assistant_info, claude_connect
+            assistant_info, claude_connect, forget_recent, show_recent
         ])
         .setup(|app| {
             let handle = app.handle().clone();

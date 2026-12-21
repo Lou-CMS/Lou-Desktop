@@ -40,6 +40,7 @@ li .name { display: block; font-weight: 600; overflow: hidden; text-overflow: el
 li .path { display: block; font-size: .85rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 li .when { flex: none; font-size: .85rem; color: var(--muted); }
 li.missing button { cursor: default; opacity: .7; }
+li.missing button:hover { border-color: var(--line); }
 li.missing .when { color: var(--warn); }
 .hint { color: var(--muted); font-size: .85rem; margin: 0; }
 
@@ -73,3 +74,10 @@ body.dropping .hint { color: var(--link); font-weight: 600; }
 .plain { margin: 0; font-size: .95rem; }
 .card code { overflow-wrap: anywhere; }
 .card pre.notes { font: .8rem Consolas, "SF Mono", monospace; padding: .55rem .75rem; border-radius: .4rem; background: var(--code); border: 1px solid var(--line); }
+
+/* right click on a recent site */
+.menu { position: fixed; z-index: 10; min-width: 12rem; padding: .3rem; border-radius: .5rem; background: var(--card); border: 1px solid var(--line); box-shadow: 0 .5rem 1.5rem rgb(0 0 0 / .3); display: flex; flex-direction: column; }
+.menu button { all: unset; box-sizing: border-box; padding: .45rem .75rem; border-radius: .35rem; cursor: pointer; font-size: .92rem; }
+.menu button:hover, .menu button:focus-visible { background: var(--accent); color: #fff; }
+.menu button:disabled { opacity: .5; cursor: default; background: none; color: inherit; }
+.menu hr { border: 0; border-top: 1px solid var(--line); margin: .3rem .25rem; }

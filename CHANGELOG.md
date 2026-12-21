@@ -30,4 +30,5 @@ files to any web host.
 - Connect Claude Desktop or another assistant app (Help → Connect an AI assistant): it works on the site open in
   Lou Desktop through Lou's MCP tools, and its changes wait in Review.
 - Publish targets for a folder or a zip file have a Browse… button with the system's folder picker or save dialog.
+- Recent sites: the 5 last opened. Right click one to open it, show it in its folder or remove it from the list.
 - Comes with Lou 0.13.0.
