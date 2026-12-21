@@ -54,7 +54,7 @@ final class WorkingCopy
             'lou' => App::VERSION, 'plugins' => $plugins];
     }
 
-    /** Lou Desktop's own plugins; .env.php names them as 'app_plugins', so Settings → Plugins says "Part of Lou Desktop" (Lou 0.14+). */
+    /** Lou Desktop's own plugins; .env.php names them as 'app_plugins', so Settings → Plugins says "Part of Lou Desktop" (Lou 0.13.1+). */
     public const OWN_PLUGINS = ['publish'];
 
     /** Lou Desktop's own admin screens (Publish) as a local plugin of the working copy, always the app's copy, always on. */
