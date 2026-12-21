@@ -54,10 +54,13 @@ final class WorkingCopy
             'lou' => App::VERSION, 'plugins' => $plugins];
     }
 
+    /** Lou Desktop's own plugins; .env.php names them as 'app_plugins', so Settings → Plugins says "Part of Lou Desktop" (Lou 0.14+). */
+    public const OWN_PLUGINS = ['publish'];
+
     /** Lou Desktop's own admin screens (Publish) as a local plugin of the working copy, always the app's copy, always on. */
     private function installOwnPlugins(): void
     {
-        foreach (['publish'] as $id) {
+        foreach (self::OWN_PLUGINS as $id) {
             $src = dirname(__DIR__) . "/plugins/$id";
             $dst = "$this->dir/local-plugins/$id";
             if (self::treeHash($src) !== self::treeHash($dst)) {
@@ -182,11 +185,12 @@ final class WorkingCopy
         $env = is_file($file) ? (static fn (string $f): mixed => require $f)($file) : [];
         $env = is_array($env) ? $env : [];
         // local plugins: Lou Desktop's own Publish screen is one (installOwnPlugins)
-        if (($env['profile'] ?? null) === App::PROFILE_DESKTOP && ($env['local_plugins'] ?? null) === true) {
+        if (($env['profile'] ?? null) === App::PROFILE_DESKTOP && ($env['local_plugins'] ?? null) === true && ($env['app_plugins'] ?? null) === self::OWN_PLUGINS) {
             return;
         }
         $env['profile'] = App::PROFILE_DESKTOP;
         $env['local_plugins'] = true;
+        $env['app_plugins'] = self::OWN_PLUGINS;
         Fs::write($file, "<?php\n\nreturn " . var_export($env, true) . ";\n");
     }
 

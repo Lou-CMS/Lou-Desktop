@@ -924,6 +924,7 @@ try {
     $timings['admin_first_ms'] = $dash['ms'];
     check($dash['status'] === 200 && !str_contains($dash['body'], 'name="password"') && !str_contains($dash['body'], 'r=logout'), 'server: admin opens signed in, no login form, no log out');
     check(str_contains((string) file_get_contents("$work/.env.php"), "'profile' => 'desktop'"), 'open: the working copy is in the desktop profile');
+    check(((static fn (string $f): mixed => require $f)("$work/.env.php"))['app_plugins'] === ['publish'], 'open: Publish is named as part of the app');
     check($http('GET', "$admin?r=users", $cookie())['status'] === 404 && $http('GET', "$admin?r=maintenance", $cookie())['status'] === 404, 'server: no server-only screens');
     check(glob("$work/public/*/*.php") === [] && glob("$work/public/*.php") === [], 'build: no PHP in the local build');
     $pages = $http('GET', "$admin?r=pages", $cookie());
