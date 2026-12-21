@@ -128,6 +128,104 @@ try {
     SiteFile::open($nested, "$tmp/work2");
     check(is_file("$tmp/work2/site/config.php") && !is_file("$tmp/work2/README.md"), 'open: finds site/ one folder down, ignores the rest');
 
+    // ---------------------------------------------------------------- site folders
+    $dir = "$tmp/repo";
+    Files::ensureDir("$dir/.git");
+    file_put_contents("$dir/README.md", 'mine');
+    $cli = static function (string ...$a): array {
+        $p = proc_open([PHP_BINARY, dirname(__DIR__) . '/desktop.php', ...$a], [1 => ['pipe', 'w'], 2 => STDERR], $pipes);
+        $out = (string) stream_get_contents($pipes[1]);
+        proc_close($p);
+        return (array) json_decode($out, true);
+    };
+    $fw = "$tmp/folder-work";
+    check(($cli('save-as', $work, $dir)['ok'] ?? false) && ($cli('copy', $work, $fw, $dir)['ok'] ?? false), 'folder: save as folder');
+    check(Files::listFiles("$dir/site") === Files::listFiles("$work/site") && is_file("$dir/.lou/site.json"), 'folder: it has the whole site');
+    check(!is_dir("$dir/var") && !is_dir("$dir/public") && file_get_contents("$dir/README.md") === 'mine', 'folder: nothing else is written or touched');
+    check(str_contains((string) ($cli('save-as', $work, $dir)['error'] ?? ''), 'already has'), 'folder: save as never overwrites a site');
+    $r = $cli('open', $dir, $fw);
+    check(($r['ok'] ?? false) && $r['resumed'] && $r['recovered'] === null && $r['id'] === SiteState::load($work)->id, 'folder: opens where save as left off');
+
+    $page = 'site/content/strings/en.json';
+    if (!is_file("$fw/$page")) {
+        $page = 'site/' . current(array_filter(Files::listFiles("$fw/site"), static fn (string $f): bool => str_ends_with($f, '.json')));
+    }
+    $orig = (string) file_get_contents("$dir/$page");
+    $old = time() - 1000;
+    foreach (Files::listFiles("$dir/site") as $rel) {
+        touch("$dir/site/$rel", $old);
+    }
+    // each side changes, adds and removes its own files
+    file_put_contents("$fw/$page", $orig . "\n");
+    file_put_contents("$fw/site/assets/from-app.txt", 'app');
+    file_put_contents("$dir/site/assets/new dir.txt", 'folder');
+    file_put_contents("$dir/site/assets/.DS_Store", 'junk');
+    $r = $cli('save', $fw, $dir);
+    clearstatcache();
+    check(($r['ok'] ?? false) && $r['files'] === 2 && $r['changed'] === 1 && $r['recovered'] === null, 'folder: save writes only what changed');
+    check(file_get_contents("$dir/$page") === $orig . "\n" && is_file("$dir/site/assets/from-app.txt") && file_get_contents("$fw/site/assets/new dir.txt") === 'folder', 'folder: both sides have both changes');
+    check(filemtime("$dir/site/config.php") === $old && !is_file("$fw/site/assets/.DS_Store"), 'folder: unchanged files are left alone, system files ignored');
+    check(!is_file("$fw/var/desktop-rebuild"), 'folder: rebuilt after taking in the folder\'s changes');
+    Files::ensureDir("$fw/site/assets/deep/er");
+    file_put_contents("$fw/site/assets/deep/er/a.txt", 'a');
+    unlink("$fw/site/assets/from-app.txt");
+    unlink("$dir/site/assets/new dir.txt");
+    $cli('save', $fw, $dir);
+    check(!is_file("$dir/site/assets/from-app.txt") && !is_file("$fw/site/assets/new dir.txt") && is_file("$dir/site/assets/deep/er/a.txt"), 'folder: removed files are removed on the other side');
+    unlink("$fw/site/assets/deep/er/a.txt");
+    $cli('save', $fw, $dir);
+    check(!is_dir("$dir/site/assets/deep") && is_dir("$dir/site/assets"), 'folder: folders left empty go too');
+
+    // the same file changed on both sides
+    file_put_contents("$fw/$page", $orig . "\n\n");
+    file_put_contents("$dir/$page", $orig);
+    $r = $cli('open', $dir, $fw);
+    check(file_get_contents("$fw/$page") === $orig && file_get_contents((string) $r['recovered'] . "/$page") === $orig . "\n\n" && $r['built'], 'folder: on opening, the folder wins and the other version is kept');
+    file_put_contents("$fw/$page", $orig . ' ');
+    file_put_contents("$dir/$page", $orig . '  ');
+    sleep(1); // var/recovered/ folders are named by the second
+    $r = $cli('save', $fw, $dir);
+    check(file_get_contents("$dir/$page") === $orig . ' ' && file_get_contents((string) $r['recovered'] . "/$page") === $orig . '  ', 'folder: on saving, the app wins and the other version is kept');
+    // changed here only and not saved (the app stopped): still there after opening
+    file_put_contents("$fw/$page", $orig);
+    $r = $cli('open', $dir, $fw);
+    check(file_get_contents("$fw/$page") === $orig && file_get_contents("$dir/$page") === $orig . ' ' && $r['recovered'] === null, 'folder: unsaved changes survive, opening writes nothing to the folder');
+
+    // a template broken by hand: saved, the build error is told, and the next opening tries again
+    $tpl = 'site/templates/' . Files::listFiles("$dir/site/templates")[0];
+    $good = (string) file_get_contents("$dir/$tpl");
+    foreach (Files::listFiles("$dir/site/templates") as $rel) {
+        file_put_contents("$dir/site/templates/$rel", "<?php throw new Exception('broken by hand');", FILE_APPEND);
+    }
+    $r = $cli('save', $fw, $dir);
+    check(($r['ok'] ?? false) && is_string($r['build_error']) && is_file("$fw/var/desktop-rebuild"), 'folder: a broken template is reported, the site is saved');
+    foreach (Files::listFiles("$dir/site/templates") as $rel) {
+        copy("$work/site/templates/$rel", "$dir/site/templates/$rel");
+    }
+    $r = $cli('open', $dir, $fw);
+    check(($r['ok'] ?? false) && $r['built'] && !is_file("$fw/var/desktop-rebuild") && file_get_contents("$fw/$tpl") === $good, 'folder: fixed again');
+
+    // a folder that went away never empties the working copy, and links are never written through
+    rename("$dir/site", "$dir/site-moved");
+    check(isset($cli('save', $fw, $dir)['error']) && isset($cli('open', $dir, $fw)['error']) && is_file("$fw/site/config.php"), 'folder: a missing site/ is an error, not a deletion');
+    rename("$dir/site-moved", "$dir/site");
+    if (PHP_OS_FAMILY !== 'Windows') {
+        Files::ensureDir("$tmp/elsewhere");
+        symlink("$tmp/elsewhere", "$dir/site/linked");
+        Files::ensureDir("$fw/site/linked");
+        file_put_contents("$fw/site/linked/x.txt", 'x');
+        check(isset($cli('save', $fw, $dir)['error']) && Files::listFiles("$tmp/elsewhere") === [], 'folder: never writes through a link');
+        unlink("$dir/site/linked");
+        Files::removeDir("$fw/site/linked");
+    }
+
+    // back to a .lou file, over an older working copy for that path
+    Files::ensureDir("$tmp/back-work/var");
+    file_put_contents("$tmp/back-work/var/old.txt", 'old');
+    check(($cli('save-as', $fw, "$tmp/back.lou")['ok'] ?? false) && ($cli('copy', $fw, "$tmp/back-work", "$tmp/back.lou")['ok'] ?? false), 'save as: a folder becomes a .lou file');
+    $r = $cli('open', "$tmp/back.lou", "$tmp/back-work");
+    check(($r['resumed'] ?? false) && !is_file("$tmp/back-work/var/desktop-folder.json") && count((array) glob("$tmp/back-work-old-*/var/old.txt")) === 1, 'save as: goes on in its own working copy, an older one is kept');
+
     $evil = "$tmp/evil.lou";
     $z = new ZipArchive();
     $z->open($evil, ZipArchive::CREATE);

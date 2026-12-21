@@ -41,12 +41,12 @@ fn site_title(app: &AppHandle, name: &str) -> String {
 /// fire. The page catches them instead and asks for a menu item by opening /_lou-desktop-menu/<id>, which the new-window
 /// handler turns into the menu action (opening a window, unlike leaving the page, doesn't start "leave this page?").
 const MENU_PATH: &str = "/_lou-desktop-menu/";
-const MENU_KEYS: &[&str] = &["new", "open", "save", "export", "close", "quit", "browser"];
+const MENU_KEYS: &[&str] = &["new", "open", "save", "save-as", "export", "close", "quit", "browser"];
 #[cfg_attr(not(windows), allow(dead_code))]
 const SHORTCUTS_JS: &str = r#"addEventListener('keydown', function (e) {
   if (!e.ctrlKey || e.altKey || e.metaKey || e.repeat) return;
   var k = e.key.toLowerCase();
-  var id = e.shiftKey ? (k === 'b' ? 'browser' : null) : ({ n: 'new', o: 'open', s: 'save', e: 'export', w: 'close', q: 'quit' })[k];
+  var id = e.shiftKey ? ({ b: 'browser', s: 'save-as' })[k] : ({ n: 'new', o: 'open', s: 'save', e: 'export', w: 'close', q: 'quit' })[k];
   if (!id) return;
   e.preventDefault();
   e.stopPropagation();
@@ -228,7 +228,33 @@ fn is_site_file(p: &Path) -> bool {
     n.ends_with(".lou") || n.ends_with(".lou.zip")
 }
 
-/// Open a site file in its own window, or focus the window that already has it.
+/// A site as a plain folder (php/src/SiteFolder.php): it has a site/ with Lou's config.php in it.
+fn is_site_folder(p: &Path) -> bool {
+    p.join("site").join("config.php").is_file()
+}
+
+/// The site folder for a folder the person chose: itself, or the one above when they chose its site/ folder.
+fn site_folder(p: &Path) -> Option<PathBuf> {
+    if is_site_folder(p) {
+        return Some(p.to_path_buf());
+    }
+    p.parent().filter(|up| p.file_name() == Some(OsStr::new("site")) && is_site_folder(up)).map(Path::to_path_buf)
+}
+
+/// A site file, a site folder, or any other zip (imported).
+fn open_any(app: &AppHandle, p: &Path) -> Result<(), String> {
+    if let Some(folder) = site_folder(p) {
+        open_site(app, &folder)
+    } else if p.is_dir() {
+        Err(format!("There is no Lou site in {}.\n\nChoose the folder that has the site's \"site\" folder in it.", p.display()))
+    } else if is_site_file(p) {
+        open_site(app, p)
+    } else {
+        import_site(app, p)
+    }
+}
+
+/// Open a site file or folder in its own window, or focus the window that already has it.
 fn open_site(app: &AppHandle, file: &Path) -> Result<(), String> {
     let t = Instant::now();
     let file = php::plain(std::fs::canonicalize(file).map_err(|e| format!("Cannot open {}: {e}", file.display()))?);
@@ -243,7 +269,9 @@ fn open_site(app: &AppHandle, file: &Path) -> Result<(), String> {
     let php = php(app)?;
     let work = work_dir(app, &file);
     let opened = php.run(&[OsStr::new("open"), file.as_os_str(), work.as_os_str()])?;
-    if let Some(dir) = opened["recovered"].as_str() {
+    if file.is_dir() {
+        kept_aside(app, &opened, "Some files were changed both in the site's folder and here, so the folder's version is used.");
+    } else if let Some(dir) = opened["recovered"].as_str() {
         app.dialog()
             .message(format!(
                 "This site file was changed somewhere else since you last worked on it here, so it was opened as it is now.\n\nThe changes you had not saved yet are kept in:\n{dir}"
@@ -370,6 +398,17 @@ fn open_site(app: &AppHandle, file: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Site folders: files changed in the folder and in the app at the same time. One version is used, the other kept.
+fn kept_aside(app: &AppHandle, result: &Value, what: &str) {
+    if let Some(dir) = result["recovered"].as_str() {
+        app.dialog()
+            .message(format!("{what}\n\nThe other version of those files is kept in:\n{dir}"))
+            .title("Files changed in two places")
+            .kind(MessageDialogKind::Warning)
+            .show(|_| {});
+    }
+}
+
 fn now_ms() -> u128 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)
 }
@@ -423,7 +462,7 @@ fn open_outside(app: &AppHandle, u: &tauri::Url) {
     }
 }
 
-/// Pack the working copy back into the site file, and update the window title from the site's name.
+/// Write the working copy back to the site file or folder, and update the window title from the site's name.
 fn save_site(app: &AppHandle, label: &str) -> Result<Value, String> {
     let (file, work) = {
         let sites = app.state::<Sites>();
@@ -433,6 +472,10 @@ fn save_site(app: &AppHandle, label: &str) -> Result<Value, String> {
     };
     let php = php(app)?;
     let saved = php.run(&[OsStr::new("save"), work.as_os_str(), file.as_os_str()])?;
+    kept_aside(app, &saved, "Some files were changed both in the site's folder and here, so your version from Lou Desktop was saved.");
+    if let Some(e) = saved["build_error"].as_str() {
+        error(app, "The site was saved, but not rebuilt", &format!("Files changed in the site's folder stop the site from building:\n\n{e}"));
+    }
     if let Ok(info) = php.run(&[OsStr::new("info"), work.as_os_str()]) {
         let name = info["name"].as_str().unwrap_or("Untitled site").to_string();
         if let Some(w) = app.get_webview_window(label) {
@@ -457,20 +500,25 @@ fn on_close(window: &WebviewWindow) {
             api.prevent_close();
             let (app, label, w) = (app.clone(), label.clone(), w.clone());
             std::thread::spawn(move || match save_site(&app, &label) {
-                Ok(_) => {
-                    if let Some(mut s) = app.state::<Sites>().open.lock().unwrap().remove(&label) {
-                        let _ = s.server.kill();
-                        let _ = s.server.wait();
-                        forget_token(&app, &s.secrets_token);
-                    }
-                    write_open_sites(&app);
-                    // closing the last site window quits the app (the start window doesn't come back)
-                    let _ = w.destroy();
-                }
+                Ok(_) => close_site(&app, &label, &w),
                 Err(e) => error(&app, "The site was not saved", &format!("{e}\n\nThe window stays open, so nothing is lost.")),
             });
         }
     });
+}
+
+/// Stops the site's server and closes its window, without saving.
+fn close_site(app: &AppHandle, label: &str, w: &WebviewWindow) {
+    // taken out first, so the lock isn't held while the server stops
+    let site = app.state::<Sites>().open.lock().unwrap().remove(label);
+    if let Some(mut s) = site {
+        let _ = s.server.kill();
+        let _ = s.server.wait();
+        forget_token(app, &s.secrets_token);
+    }
+    write_open_sites(app);
+    // closing the last site window quits the app (the start window doesn't come back)
+    let _ = w.destroy();
 }
 
 fn show_start(app: &AppHandle) {
@@ -503,7 +551,7 @@ fn show_start(app: &AppHandle) {
                     let _ = drop_app.emit_to(START, "drop-hover", false);
                     let files: Vec<PathBuf> = paths.iter().filter(|p| openable(p)).cloned().collect();
                     if files.is_empty() {
-                        error(&drop_app, "Nothing to open", "Drop a Lou site (.lou file) or a site zip (a Lou backup or a site download).");
+                        error(&drop_app, "Nothing to open", "Drop a Lou site (a .lou file, or a folder with a \"site\" folder in it) or a site zip (a Lou backup or a site download).");
                     } else {
                         open_all(&drop_app, files);
                     }
@@ -555,9 +603,9 @@ fn claude_connect() -> Result<(), String> {
     mcp::connect_claude(&file, &this_program()?)
 }
 
-/// What can be dropped on the start window: a site file, or a zip to import.
+/// What can be dropped on the start window: a site file, a site folder, or a zip to import.
 fn openable(p: &Path) -> bool {
-    p.is_file() && (is_site_file(p) || p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")))
+    site_folder(p).is_some() || p.is_file() && (is_site_file(p) || p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")))
 }
 
 /// The site window in front, if the window in front is one.
@@ -581,12 +629,81 @@ fn pick_and_open(app: AppHandle) {
             .add_filter("Lou site or site backup", &["lou", "zip"])
             .blocking_pick_file();
         if let Some(Ok(path)) = picked.map(|p| p.into_path()) {
-            let result = if is_site_file(&path) { open_site(&app, &path) } else { import_site(&app, &path) };
-            if let Err(e) = result {
+            if let Err(e) = open_any(&app, &path) {
                 error(&app, "The site could not be opened", &e);
             }
         }
     });
+}
+
+fn pick_and_open_folder(app: AppHandle) {
+    std::thread::spawn(move || {
+        let picked = app.dialog().file().set_title("Open a site folder").blocking_pick_folder();
+        if let Some(Ok(path)) = picked.map(|p| p.into_path()) {
+            if let Err(e) = open_any(&app, &path) {
+                error(&app, "The site could not be opened", &e);
+            }
+        }
+    });
+}
+
+/// File → Save as… (a .lou file) and Save as folder…: writes the site there and goes on with it in a new window. The
+/// file or folder it came from stays as it was last saved.
+fn save_site_as(app: AppHandle, label: String, folder: bool) {
+    std::thread::spawn(move || {
+        let Some(w) = app.get_webview_window(&label) else { return };
+        let (file, name) = match app.state::<Sites>().open.lock().unwrap().get(&label) {
+            Some(s) => (s.file.clone(), s.name.clone()),
+            None => return,
+        };
+        let mut dialog = app.dialog().file().set_parent(&w);
+        if let Some(dir) = file.parent() {
+            dialog = dialog.set_directory(dir);
+        }
+        let picked = if folder {
+            dialog.set_title("Save the site into this folder").blocking_pick_folder()
+        } else {
+            dialog
+                .set_title("Save the site as")
+                .set_file_name(format!("{}.lou", file_name(&name)))
+                .add_filter("Lou site", &["lou"])
+                .blocking_save_file()
+        };
+        let Some(Ok(mut to)) = picked.map(|p| p.into_path()) else { return };
+        if !folder && !is_site_file(&to) {
+            to.set_extension("lou");
+        }
+        if let Err(e) = move_site(&app, &label, &w, &to) {
+            error(&app, "The site was not saved there", &e);
+        }
+    });
+}
+
+fn move_site(app: &AppHandle, label: &str, w: &WebviewWindow, to: &Path) -> Result<(), String> {
+    // the same file again is a plain Save; one open in another window would be saved over by that window
+    let same = std::fs::canonicalize(to).map(php::plain).ok();
+    let holder = app.state::<Sites>().open.lock().unwrap().iter().find(|(_, s)| Some(&s.file) == same.as_ref()).map(|(l, _)| l.clone());
+    match holder {
+        Some(l) if l == label => return save_site(app, label).map(|_| ()),
+        Some(_) => return Err("That site is open in another window. Close it first, or choose another name.".into()),
+        None => {}
+    }
+    let work = app.state::<Sites>().open.lock().unwrap().get(label).map(|s| s.work.clone()).ok_or("This window has no site.")?;
+    let php = php(app)?;
+    php.run(&[OsStr::new("save-as"), work.as_os_str(), to.as_os_str()])?;
+    let to = php::plain(std::fs::canonicalize(to).map_err(|e| e.to_string())?);
+    // drafts and history come along
+    php.run(&[OsStr::new("copy"), work.as_os_str(), work_dir(app, &to).as_os_str(), to.as_os_str()])?;
+    open_site(app, &to)?;
+    close_site(app, label, w);
+    Ok(())
+}
+
+/// A site's name as a file name: without the characters Windows refuses.
+fn file_name(name: &str) -> String {
+    let n: String = name.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { ' ' } else { c }).collect();
+    let n = n.trim().trim_end_matches('.');
+    if n.is_empty() { "My site".into() } else { n.into() }
 }
 
 /// Any other zip (a server Lou backup, GitHub's "Download ZIP" of a site): saved as a new .lou file first, so the
@@ -670,7 +787,7 @@ fn recent_sites(app: AppHandle) -> Vec<Value> {
     recent(&app)
         .into_iter()
         .map(|mut v| {
-            let exists = v["path"].as_str().map(|p| Path::new(p).is_file()).unwrap_or(false);
+            let exists = v["path"].as_str().map(|p| Path::new(p).is_file() || is_site_folder(Path::new(p))).unwrap_or(false);
             v["exists"] = json!(exists);
             v
         })
@@ -828,8 +945,11 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         &[
             &MenuItem::with_id(app, "new", "New site…", true, Some("CmdOrCtrl+N"))?,
             &MenuItem::with_id(app, "open", "Open…", true, Some("CmdOrCtrl+O"))?,
+            &MenuItem::with_id(app, "open-folder", "Open folder…", true, None::<&str>)?,
             &PredefinedMenuItem::separator(app)?,
             &MenuItem::with_id(app, "save", "Save", true, Some("CmdOrCtrl+S"))?,
+            &MenuItem::with_id(app, "save-as", "Save as…", true, Some("CmdOrCtrl+Shift+S"))?,
+            &MenuItem::with_id(app, "save-folder", "Save as folder…", true, None::<&str>)?,
             &MenuItem::with_id(app, "export", "Export website as zip…", true, Some("CmdOrCtrl+E"))?,
             &PredefinedMenuItem::separator(app)?,
             // own items, not the predefined ones: those are not available on Linux
@@ -905,13 +1025,16 @@ fn on_menu_from(app: &AppHandle, id: &str, from: Option<&str>) {
     match id {
         "new" => new_site(app.clone()),
         "open" => pick_and_open(app.clone()),
-        "save" | "export" => {
+        "open-folder" => pick_and_open_folder(app.clone()),
+        "save" | "save-as" | "save-folder" | "export" => {
             let Some(label) = site() else {
                 error(app, "No site in front", "Open a site first, then use this from its window.");
                 return;
             };
             if id == "export" {
                 export_site(app.clone(), label);
+            } else if id != "save" {
+                save_site_as(app.clone(), label, id == "save-folder");
             } else {
                 let app = app.clone();
                 std::thread::spawn(move || {
@@ -1003,13 +1126,12 @@ fn pin_theme(w: &tauri::WebviewWindow) {
     let _ = w;
 }
 
-/// Site files named on the command line (Windows and Linux "Open with", and a second launch).
+/// Site files and folders named on the command line (Windows and Linux "Open with", and a second launch).
 fn files_in(args: &[String], cwd: &Path) -> Vec<PathBuf> {
     args.iter()
         .skip(1)
-        .map(PathBuf::from)
-        .filter(|p| is_site_file(p))
-        .map(|p| if p.is_absolute() { p } else { cwd.join(p) })
+        .map(|a| cwd.join(a)) // an absolute path stays as it is
+        .filter(|p| is_site_file(p) || is_site_folder(p))
         .collect()
 }
 
@@ -1017,8 +1139,7 @@ fn open_all(app: &AppHandle, files: Vec<PathBuf>) {
     for f in files {
         let app = app.clone();
         std::thread::spawn(move || {
-            let result = if is_site_file(&f) { open_site(&app, &f) } else { import_site(&app, &f) };
-            if let Err(e) = result {
+            if let Err(e) = open_any(&app, &f) {
                 error(&app, "The site could not be opened", &e);
             }
         });
@@ -1121,6 +1242,26 @@ fn run(context: tauri::Context<tauri::Wry>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn site_folders_are_recognised() {
+        let dir = std::env::temp_dir().join(format!("lou-desktop-folder-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("site")).unwrap();
+        assert!(site_folder(&dir).is_none(), "an empty site/ is no site");
+        std::fs::write(dir.join("site/config.php"), "<?php").unwrap();
+        assert_eq!(site_folder(&dir), Some(dir.clone()));
+        assert_eq!(site_folder(&dir.join("site")), Some(dir.clone()), "its site/ folder means the same site");
+        assert!(openable(&dir));
+        let args = ["lou-desktop", ".", "--flag", "a.lou"].map(String::from);
+        assert_eq!(files_in(&args, &dir), vec![dir.clone(), dir.join("a.lou")]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn site_names_make_file_names() {
+        assert_eq!(file_name("Example: A/B Ltd."), "Example  A B Ltd");
+        assert_eq!(file_name("..."), "My site");
+    }
 
     #[test]
     fn view_key_is_added_to_local_links() {

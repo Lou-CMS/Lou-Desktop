@@ -3,7 +3,7 @@
 Edit a [Lou](https://github.com/Lou-CMS/Lou) site on your own computer and export it as plain static files for any
 web host. No PHP hosting, no install of PHP: the app ships its own.
 
-**Status: packaging for the first release.** It opens a `.lou` file in its own window with Lou's admin, saves it back, and exports a
+**Status: packaging for the first release.** It opens a site (a `.lou` file or a folder) in its own window with Lou's admin, saves it back, and exports a
 static zip. The working copy runs in Lou core's desktop profile (`'profile' => 'desktop'` in its `.env.php`): builds
 have no PHP, the admin has no login screen and leaves out what needs a server, and the export is Lou's own static
 export. Lou updates come from Lou's signed releases. Secrets go to the OS keychain. Publishing works to a folder, a zip, FTP/FTPS, SFTP, GitHub Pages, GitLab Pages, Netlify and Cloudflare Pages; S3 and code signing come later. The app updates itself from its signed GitHub releases.
@@ -19,6 +19,16 @@ Tauri window (system webview)  ──http──▶  bundled static PHP, php -S 1
 - **`.lou` file** = a zip of `site/` (exactly what server Lou uses) and `.lou/` (the app's state for the site: its id
   for now). `.lou.zip` holds the same and opens the same way; a zip with `site/` one folder down (GitHub's
   "Download ZIP" of a client repository) opens too.
+- **Site folders**, for sites kept as plain files, e.g. in Git (File → Open folder, or drop the folder on the start
+  window). The folder is the one with `site/` in it; `.lou/` is written next to `site/`, nothing else in the folder
+  is touched. The admin works on a working copy here too. Opening brings in what changed in the folder, Save and
+  closing the window write what changed in Lou Desktop, and only files that differ. A file changed in both places
+  takes the version of what you just did (opening: the folder's, saving: Lou Desktop's), and the other one goes to
+  `var/recovered/<time>/` in the working copy, with a message. Commit `.lou/` too: it has the site's id, publish
+  targets and what was last published, but no passwords.
+- **Save as** (Ctrl/Cmd+Shift+S) writes the site to another `.lou` file, **Save as folder** into a folder that has no
+  site yet. The window goes on with the new one, drafts and history included; the old one stays as last saved, and
+  its working copy keeps what wasn't saved.
 - **Other zips are imported, never written to.** Opening a server Lou backup or any other zip with a `site/` in it
   asks where to save a new `.lou` file and opens that. Only `site/` is taken (no database, `.env.php` or history).
   Backups protected with a password get a message saying to make one without.

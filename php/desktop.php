@@ -9,6 +9,9 @@ declare(strict_types=1);
  *   php desktop.php open <site.lou> <working copy>    unpack (or resume the copy) and prepare; prints id, name, admin path
  *   php desktop.php import <any.zip> <new.lou>        a new .lou from a server Lou backup or a site zip
  *   php desktop.php save <working copy> <site.lou>    pack site/ + .lou/ back into the file
+ *                                                     (<site.lou> can also be a folder with site/ in it, see SiteFolder)
+ *   php desktop.php save-as <working copy> <target>   write the site to another .lou file, or into a folder without a site
+ *   php desktop.php copy <copy> <new copy> <target>   the working copy again, for the file or folder save-as wrote
  *   php desktop.php export <working copy> <out.zip>   build and write a static zip
  *   php desktop.php new <site.lou>                    a new site from Lou's starter
  *   php desktop.php info <working copy>               name and admin path
@@ -26,6 +29,7 @@ use LouDesktop\Deploy\Deployer;
 use LouDesktop\Secrets;
 use LouDesktop\Export;
 use LouDesktop\SiteFile;
+use LouDesktop\SiteFolder;
 use LouDesktop\WorkingCopy;
 
 if (PHP_SAPI !== 'cli') {
@@ -58,6 +62,10 @@ try {
     switch ($args[0] ?? '') {
         case 'open':
             $copy = new WorkingCopy($arg(2));
+            if (is_dir($arg(1))) {
+                $r = (new SiteFolder($arg(1), $arg(2)))->open();
+                out(['ok' => true, 'resumed' => $r['changed'] === 0, 'recovered' => $r['aside']] + $copy->prepare());
+            }
             $resumed = $copy->canResume($arg(1));
             $recovered = null;
             if (!$resumed) {
@@ -66,6 +74,7 @@ try {
                     $recovered = $copy->keepUnsaved();
                 }
                 SiteFile::open($arg(1), $arg(2));
+                $copy->siteChanged();
             }
             $prepared = $copy->prepare();
             if (!$resumed) {
@@ -77,9 +86,30 @@ try {
             out(['ok' => true, 'file' => $arg(2)]);
         case 'save':
             $t = hrtime(true);
+            if (is_file($arg(1) . '/var/desktop-folder.json')) {
+                $r = (new SiteFolder($arg(2), $arg(1)))->save();
+                $build = null;
+                if ($r['changed'] > 0) {
+                    // the site is saved either way; a template broken by hand in the folder only stops the local build
+                    try {
+                        (new WorkingCopy($arg(1)))->prepare();
+                    } catch (\Throwable $e) {
+                        $build = $e->getMessage();
+                    }
+                }
+                out(['ok' => true, 'build_error' => $build, 'files' => $r['written'], 'changed' => $r['changed'], 'recovered' => $r['aside'], 'ms' => intdiv(hrtime(true) - $t, 1_000_000)]);
+            }
             $n = SiteFile::save($arg(1), $arg(2));
             (new WorkingCopy($arg(1)))->markSaved($arg(2));
             out(['ok' => true, 'files' => $n, 'bytes' => (int) filesize($arg(2)), 'ms' => intdiv(hrtime(true) - $t, 1_000_000)]);
+        case 'save-as':
+            is_dir($arg(2)) ? (new SiteFolder($arg(2), $arg(1)))->create() : SiteFile::save($arg(1), $arg(2));
+            out(['ok' => true]);
+        case 'copy':
+            $copy = new WorkingCopy($arg(2));
+            (new WorkingCopy($arg(1)))->copyTo($arg(2));
+            is_dir($arg(3)) ? (new SiteFolder($arg(3), $arg(2)))->open() : $copy->markSaved($arg(3));
+            out(['ok' => true]);
         case 'export':
             out(['ok' => true] + Export::zip(new WorkingCopy($arg(1)), $arg(2)));
         case 'new':
@@ -111,7 +141,7 @@ try {
             out(['ok' => $missing === [] && function_exists('imagewebp'), 'php' => PHP_VERSION, 'os' => PHP_OS_FAMILY,
                 'missing' => $missing, 'webp' => function_exists('imagewebp'), 'extensions' => get_loaded_extensions()]);
         default:
-            out(['ok' => false, 'error' => 'Usage: php desktop.php open|import|save|export|new|info|deploy|core|core-check|core-update|check|mcp …']);
+            out(['ok' => false, 'error' => 'Usage: php desktop.php open|import|save|save-as|copy|export|new|info|deploy|core|core-check|core-update|check|mcp …']);
     }
 } catch (\Throwable $e) {
     out(['ok' => false, 'error' => $e->getMessage()]);
