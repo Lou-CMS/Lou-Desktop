@@ -585,7 +585,12 @@ async fn app_check(app: AppHandle) -> Result<Value, String> {
     let current = app.package_info().version.to_string();
     let channel = update_channel();
     // portable and package copies are told about a new version too; only "app" installs it here
-    let update = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
+    let update = match app.updater().map_err(|e| e.to_string())?.check().await {
+        Ok(u) => u,
+        // GitHub answered, but with no latest.json (404): no release is published yet, so there is nothing newer
+        Err(tauri_plugin_updater::Error::ReleaseNotFound) => None,
+        Err(e) => return Err(e.to_string()),
+    };
     Ok(match update {
         Some(u) => json!({"newer": true, "current": current, "latest": u.version, "notes": u.body.unwrap_or_default(), "channel": channel}),
         None => json!({"newer": false, "current": current, "channel": channel}),
