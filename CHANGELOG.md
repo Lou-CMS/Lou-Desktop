@@ -21,3 +21,10 @@ files to any web host.
   update the Scoop way.
 - Windows x64 (installer or portable zip, Scoop), macOS Apple silicon and Intel, Linux x64 (AppImage or .deb).
   Not code-signed yet: Windows and macOS warn on the first start.
+- Help → About Lou Desktop names the app's version and the Lou version sites open with.
+- Links that open a new tab (the site name in the admin, previews) open in your browser, which sees the site but
+  never the admin. Admin links opened that way stay in the site's window.
+- Closing the last site window quits Lou Desktop.
+- A tidier start window: recent sites show when they were opened; updates are one quiet line, with a card only
+  when there is something to install (portable copies get the Scoop command and a download link).
+- Comes with Lou 0.13.0.

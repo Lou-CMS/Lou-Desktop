@@ -20,14 +20,55 @@ use std::time::Instant;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
-use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, DragDropEvent, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tauri_plugin_updater::UpdaterExt;
 
 use php::Php;
 
 const START: &str = "start";
-const TITLE_SUFFIX: &str = " - Lou Desktop";
+/// Window titles name the app's version, so a test build can't be mistaken for another.
+fn app_title(app: &AppHandle) -> String {
+    format!("Lou Desktop {}", app.package_info().version)
+}
+
+fn site_title(app: &AppHandle, name: &str) -> String {
+    format!("{name} - {}", app_title(app))
+}
+
+/// Windows: while the admin page has the keyboard, WebView2 keeps keys from the window, so the menu's shortcuts never
+/// fire. The page catches them instead and asks for a menu item by opening /_lou-desktop-menu/<id>, which the new-window
+/// handler turns into the menu action (opening a window, unlike leaving the page, doesn't start "leave this page?").
+const MENU_PATH: &str = "/_lou-desktop-menu/";
+const MENU_KEYS: &[&str] = &["new", "open", "save", "export", "close", "quit", "browser"];
+#[cfg_attr(not(windows), allow(dead_code))]
+const SHORTCUTS_JS: &str = r#"addEventListener('keydown', function (e) {
+  if (!e.ctrlKey || e.altKey || e.metaKey || e.repeat) return;
+  var k = e.key.toLowerCase();
+  var id = e.shiftKey ? (k === 'b' ? 'browser' : null) : ({ n: 'new', o: 'open', s: 'save', e: 'export', w: 'close', q: 'quit' })[k];
+  if (!id) return;
+  e.preventDefault();
+  e.stopPropagation();
+  window.open('/_lou-desktop-menu/' + id);
+}, true);
+// links that open a new tab (target=_blank, a middle click) go through window.open, which reaches the app's new-window
+// handler on Windows; the webview's own handling of such clicks did nothing there
+function newTab(e) {
+  if (e.defaultPrevented || (e.type === 'click' && e.button !== 0) || (e.type === 'auxclick' && e.button !== 1)) return;
+  var a = e.target.closest && e.target.closest('a[href]');
+  if (!a || a.hasAttribute('download') || !/^https?:/.test(a.href)) return;
+  if (e.type === 'click' && a.target !== '_blank' && !e.ctrlKey && !e.shiftKey) return;
+  e.preventDefault();
+  window.open(a.href);
+}
+addEventListener('click', newTab);
+addEventListener('auxclick', newTab);"#;
+
+/// The menu item a page asked for with SHORTCUTS_JS, if this is such a request.
+fn menu_request(u: &tauri::Url) -> Option<&'static str> {
+    let id = u.path().strip_prefix(MENU_PATH)?;
+    MENU_KEYS.iter().copied().find(|k| *k == id)
+}
 
 /// One open site window.
 struct Site {
@@ -37,6 +78,8 @@ struct Site {
     name: String,
     /// this window's token for the secrets broker
     secrets_token: Option<String>,
+    /// the local site for the person's own browser (with the view key: the site, never the admin)
+    browser_url: String,
 }
 
 /// The secrets broker (secrets.rs), when it could start.
@@ -51,7 +94,7 @@ struct Sites {
 }
 
 fn php(app: &AppHandle) -> Result<Php, String> {
-    let res = app.path().resource_dir().map_err(|e| e.to_string())?;
+    let res = php::plain(app.path().resource_dir().map_err(|e| e.to_string())?);
     let mut p = Php::locate(&res)?;
     // `cargo tauri dev`: resources aren't copied, use the repository's folders
     if !res.join("php-scripts").join("desktop.php").is_file() {
@@ -66,7 +109,7 @@ fn php(app: &AppHandle) -> Result<Php, String> {
 }
 
 fn data_dir(app: &AppHandle) -> PathBuf {
-    app.path().app_data_dir().expect("app data folder")
+    php::plain(app.path().app_data_dir().expect("app data folder"))
 }
 
 /// The working copy of a site file: keyed by the file's full path, so the same file opens the same copy
@@ -106,7 +149,8 @@ fn recent(app: &AppHandle) -> Vec<Value> {
 fn remember(app: &AppHandle, file: &Path, name: &str) {
     let path = file.to_string_lossy().to_string();
     let mut list: Vec<Value> = recent(app).into_iter().filter(|v| v["path"].as_str() != Some(&path)).collect();
-    list.insert(0, json!({ "path": path, "name": name }));
+    let opened = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    list.insert(0, json!({ "path": path, "name": name, "opened": opened }));
     list.truncate(10);
     let _ = std::fs::create_dir_all(data_dir(app));
     let _ = std::fs::write(recent_file(app), serde_json::to_string_pretty(&list).unwrap_or_default());
@@ -122,7 +166,7 @@ fn is_site_file(p: &Path) -> bool {
 /// Open a site file in its own window, or focus the window that already has it.
 fn open_site(app: &AppHandle, file: &Path) -> Result<(), String> {
     let t = Instant::now();
-    let file = std::fs::canonicalize(file).map_err(|e| format!("Cannot open {}: {e}", file.display()))?;
+    let file = php::plain(std::fs::canonicalize(file).map_err(|e| format!("Cannot open {}: {e}", file.display()))?);
     let sites = app.state::<Sites>();
     if let Some(label) = sites.open.lock().unwrap().iter().find(|(_, s)| s.file == file).map(|(l, _)| l.clone()) {
         if let Some(w) = app.get_webview_window(&label) {
@@ -146,6 +190,7 @@ fn open_site(app: &AppHandle, file: &Path) -> Result<(), String> {
     let name = opened["name"].as_str().unwrap_or("Untitled site").to_string();
     let admin = opened["admin"].as_str().unwrap_or("/_lou/admin.php").to_string();
     let key = php::new_key();
+    let view_key = php::new_key();
     // the site's own secrets only: the token is tied to the site id in its .lou/site.json
     let broker = app.state::<Secrets>().0.clone();
     let token = match (&broker, opened["id"].as_str()) {
@@ -156,7 +201,7 @@ fn open_site(app: &AppHandle, file: &Path) -> Result<(), String> {
         (Some(b), Some(t)) => Some(format!("{} {t}", b.port)),
         _ => None,
     };
-    let (server, port, server_ms) = match php.serve(&work, &key, secrets_env.as_deref()) {
+    let (server, port, server_ms) = match php.serve(&work, &key, &view_key, secrets_env.as_deref()) {
         Ok(v) => v,
         Err(e) => {
             forget_token(app, &token);
@@ -172,8 +217,13 @@ fn open_site(app: &AppHandle, file: &Path) -> Result<(), String> {
     let url = format!("http://127.0.0.1:{port}{admin}?lou-desktop-key={key}");
     let origin = format!("http://127.0.0.1:{port}");
     let (nav_app, nav_origin, new_app, new_origin) = (app.clone(), origin.clone(), app.clone(), origin.clone());
+    let new_view_key = view_key.clone();
+    let (new_admin, new_label) = (admin.clone(), label.clone());
     let window = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url.parse().map_err(|e| format!("{e}"))?))
-        .title(format!("{name}{TITLE_SUFFIX}"))
+        .title(site_title(app, &name))
+        // dropped files go to the page (the admin's media uploads), not to the app: on Windows the app's own
+        // drop handling would keep them from the page
+        .disable_drag_drop_handler()
         // the window stays on its own local server; links to anywhere else open in the person's browser
         .on_navigation(move |u| {
             if same_origin(u, &nav_origin) {
@@ -182,20 +232,34 @@ fn open_site(app: &AppHandle, file: &Path) -> Result<(), String> {
             open_outside(&nav_app, u);
             false
         })
-        // "View the live site" and other new-tab links to the local site open a second window (same cookies)
+        // new-tab links ("View the live site", previews) open in the person's browser; links to the local site get
+        // the view key, so that browser sees the site (never the admin). The webview's own popups do nothing on
+        // Windows, and a second window of ours didn't open there either.
         .on_new_window(move |u, _| {
-            if same_origin(&u, &new_origin) {
-                tauri::webview::NewWindowResponse::Allow
+            if let (true, Some(id)) = (same_origin(&u, &new_origin), menu_request(&u)) {
+                on_menu_from(&new_app, id, Some(&new_label));
+            } else if same_origin(&u, &new_origin) && u.path() == new_admin {
+                // an admin page (middle click, "Open link in new window"): only this window may show the admin
+                if let Some(w) = new_app.get_webview_window(&new_label) {
+                    let _ = w.navigate(u);
+                }
+            } else if same_origin(&u, &new_origin) {
+                open_outside(&new_app, &with_view_key(u, &new_view_key));
             } else {
                 open_outside(&new_app, &u);
-                tauri::webview::NewWindowResponse::Deny
             }
+            tauri::webview::NewWindowResponse::Deny
         })
         .inner_size(1280.0, 860.0)
-        .min_inner_size(720.0, 480.0)
-        .build();
+        .min_inner_size(720.0, 480.0);
+    #[cfg(windows)]
+    let window = window.initialization_script(SHORTCUTS_JS);
+    let window = window.build();
     let window = match window {
-        Ok(w) => w,
+        Ok(w) => {
+            pin_theme(&w);
+            w
+        }
         Err(e) => {
             let mut server = server;
             let _ = server.kill();
@@ -203,7 +267,14 @@ fn open_site(app: &AppHandle, file: &Path) -> Result<(), String> {
             return Err(format!("Cannot open a window: {e}"));
         }
     };
-    sites.open.lock().unwrap().insert(label.clone(), Site { file: file.clone(), work, server, name: name.clone(), secrets_token: token });
+    sites.open.lock().unwrap().insert(label.clone(), Site {
+        file: file.clone(),
+        work,
+        server,
+        name: name.clone(),
+        secrets_token: token,
+        browser_url: format!("http://127.0.0.1:{port}/?lou-desktop-view={view_key}"),
+    });
     remember(app, &file, &name);
     let _ = app.emit("recent-changed", ());
     on_close(&window);
@@ -219,6 +290,12 @@ fn forget_token(app: &AppHandle, token: &Option<String>) {
     if let (Some(b), Some(t)) = (&app.state::<Secrets>().0, token) {
         b.forget(t);
     }
+}
+
+/// The same local address with the view key, for the person's own browser (php/src/Gate.php turns it into a cookie).
+fn with_view_key(mut u: tauri::Url, key: &str) -> tauri::Url {
+    u.query_pairs_mut().append_pair("lou-desktop-view", key);
+    u
 }
 
 fn same_origin(u: &tauri::Url, origin: &str) -> bool {
@@ -246,7 +323,7 @@ fn save_site(app: &AppHandle, label: &str) -> Result<Value, String> {
     if let Ok(info) = php.run(&[OsStr::new("info"), work.as_os_str()]) {
         let name = info["name"].as_str().unwrap_or("Untitled site").to_string();
         if let Some(w) = app.get_webview_window(label) {
-            let _ = w.set_title(&format!("{name}{TITLE_SUFFIX}"));
+            let _ = w.set_title(&site_title(app, &name));
         }
         remember(app, &file, &name);
         if let Some(s) = app.state::<Sites>().open.lock().unwrap().get_mut(label) {
@@ -273,10 +350,7 @@ fn on_close(window: &WebviewWindow) {
                         let _ = s.server.wait();
                         forget_token(&app, &s.secrets_token);
                     }
-                    // the start window comes back first, or closing the last window would quit the app
-                    if app.state::<Sites>().open.lock().unwrap().is_empty() {
-                        show_start(&app);
-                    }
+                    // closing the last site window quits the app (the start window doesn't come back)
                     let _ = w.destroy();
                 }
                 Err(e) => error(&app, "The site was not saved", &format!("{e}\n\nThe window stays open, so nothing is lost.")),
@@ -290,11 +364,45 @@ fn show_start(app: &AppHandle) {
         let _ = w.set_focus();
         return;
     }
-    let _ = WebviewWindowBuilder::new(app, START, WebviewUrl::App("index.html".into()))
-        .title("Lou Desktop")
+    let Ok(window) = WebviewWindowBuilder::new(app, START, WebviewUrl::App("index.html".into()))
+        .title(app_title(app))
         .inner_size(720.0, 560.0)
         .resizable(true)
-        .build();
+        .build()
+    else {
+        return;
+    };
+    pin_theme(&window);
+    // a .lou file or a site zip dropped on the start window opens it (site windows leave drops to the admin, which
+    // takes pictures and files that way)
+    let drop_app = app.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::DragDrop(drop) = event {
+            match drop {
+                DragDropEvent::Enter { paths, .. } => {
+                    let _ = drop_app.emit_to(START, "drop-hover", paths.iter().any(|p| openable(p)));
+                }
+                DragDropEvent::Leave => {
+                    let _ = drop_app.emit_to(START, "drop-hover", false);
+                }
+                DragDropEvent::Drop { paths, .. } => {
+                    let _ = drop_app.emit_to(START, "drop-hover", false);
+                    let files: Vec<PathBuf> = paths.iter().filter(|p| openable(p)).cloned().collect();
+                    if files.is_empty() {
+                        error(&drop_app, "Nothing to open", "Drop a Lou site (.lou file) or a site zip (a Lou backup or a site download).");
+                    } else {
+                        open_all(&drop_app, files);
+                    }
+                }
+                _ => {}
+            }
+        }
+    });
+}
+
+/// What can be dropped on the start window: a site file, or a zip to import.
+fn openable(p: &Path) -> bool {
+    p.is_file() && (is_site_file(p) || p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")))
 }
 
 /// The site window in front, if the window in front is one.
@@ -494,14 +602,25 @@ fn app_status(app: AppHandle) -> Value {
 #[tauri::command]
 async fn app_check(app: AppHandle) -> Result<Value, String> {
     let current = app.package_info().version.to_string();
-    if update_channel() != "app" {
-        return Ok(json!({"newer": false, "current": current, "channel": update_channel()}));
-    }
-    let update = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
+    let channel = update_channel();
+    // portable and package copies are told about a new version too; only "app" installs it here
+    let update = match app.updater().map_err(|e| e.to_string())?.check().await {
+        Ok(u) => u,
+        // GitHub answered, but with no latest.json (404): no release is published yet, so there is nothing newer
+        Err(tauri_plugin_updater::Error::ReleaseNotFound) => None,
+        Err(e) => return Err(e.to_string()),
+    };
     Ok(match update {
-        Some(u) => json!({"newer": true, "current": current, "latest": u.version, "notes": u.body.unwrap_or_default()}),
-        None => json!({"newer": false, "current": current, "channel": "app"}),
+        Some(u) => json!({"newer": true, "current": current, "latest": u.version, "notes": u.body.unwrap_or_default(), "channel": channel}),
+        None => json!({"newer": false, "current": current, "channel": channel}),
     })
+}
+
+/// Lou Desktop's newest release on GitHub, in the person's browser (portable zip and .deb updates).
+#[tauri::command]
+fn open_releases(app: AppHandle) {
+    use tauri_plugin_opener::OpenerExt;
+    let _ = app.opener().open_url("https://github.com/Lou-CMS/Lou-Desktop/releases/latest", None::<&str>);
 }
 
 /// Downloads the new version, checks its signature, installs it and restarts. Sites are closed first (each
@@ -560,7 +679,15 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &PredefinedMenuItem::select_all(app, None)?,
         ],
     )?;
-    let view = Submenu::with_items(app, "View", true, &[&MenuItem::with_id(app, "reload", "Reload", true, Some("CmdOrCtrl+R"))?])?;
+    let view = Submenu::with_items(
+        app,
+        "View",
+        true,
+        &[
+            &MenuItem::with_id(app, "reload", "Reload", true, Some("CmdOrCtrl+R"))?,
+            &MenuItem::with_id(app, "browser", "Open the site in your browser", true, Some("CmdOrCtrl+Shift+B"))?,
+        ],
+    )?;
     #[cfg(target_os = "macos")]
     {
         let about = Submenu::with_items(
@@ -568,7 +695,7 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             "Lou Desktop",
             true,
             &[
-                &PredefinedMenuItem::about(app, None, None)?,
+                &MenuItem::with_id(app, "about", "About Lou Desktop", true, None::<&str>)?,
                 &PredefinedMenuItem::separator(app)?,
                 &PredefinedMenuItem::hide(app, None)?,
                 &PredefinedMenuItem::quit(app, None)?,
@@ -577,15 +704,25 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         return Menu::with_items(app, &[&about, &file, &edit, &view]);
     }
     #[allow(unreachable_code)]
-    Menu::with_items(app, &[&file, &edit, &view])
+    {
+        let help = Submenu::with_items(app, "Help", true, &[&MenuItem::with_id(app, "about", "About Lou Desktop", true, None::<&str>)?])?;
+        Menu::with_items(app, &[&file, &edit, &view, &help])
+    }
 }
 
 fn on_menu(app: &AppHandle, id: &str) {
+    on_menu_from(app, id, None);
+}
+
+/// A menu item, for the site window `from` when a page asked for it (its own keyboard shortcut): while the page has
+/// the keyboard, Windows doesn't count the window itself as focused, so the focused window can't be asked.
+fn on_menu_from(app: &AppHandle, id: &str, from: Option<&str>) {
+    let site = || from.map(String::from).or_else(|| focused_site(app));
     match id {
         "new" => new_site(app.clone()),
         "open" => pick_and_open(app.clone()),
         "save" | "export" => {
-            let Some(label) = focused_site(app) else {
+            let Some(label) = site() else {
                 error(app, "No site in front", "Open a site first, then use this from its window.");
                 return;
             };
@@ -601,13 +738,35 @@ fn on_menu(app: &AppHandle, id: &str) {
             }
         }
         "close" => {
-            if let Some(w) = app.webview_windows().into_values().find(|w| w.is_focused().unwrap_or(false)) {
+            let w = match from {
+                Some(l) => app.get_webview_window(l),
+                None => app.webview_windows().into_values().find(|w| w.is_focused().unwrap_or(false)),
+            };
+            if let Some(w) = w {
                 let _ = w.close();
             }
         }
+        "browser" => {
+            let url = site().and_then(|l| app.state::<Sites>().open.lock().unwrap().get(&l).map(|s| s.browser_url.clone()));
+            match url {
+                Some(u) => {
+                    use tauri_plugin_opener::OpenerExt;
+                    let _ = app.opener().open_url(u, None::<&str>);
+                }
+                None => error(app, "No site in front", "Open a site first, then use this from its window."),
+            }
+        }
         "quit" => app.exit(0),
+        "about" => {
+            let app = app.clone();
+            std::thread::spawn(move || {
+                let core = php(&app).and_then(|p| p.run(&[OsStr::new("core")])).unwrap_or(Value::Null);
+                let text = about_text(&app.package_info().version.to_string(), &core, update_channel());
+                app.dialog().message(text).title("About Lou Desktop").kind(MessageDialogKind::Info).show(|_| {});
+            });
+        }
         "reload" => {
-            if let Some(label) = focused_site(app) {
+            if let Some(label) = site() {
                 if let Some(w) = app.get_webview_window(&label) {
                     let _ = w.eval("location.reload()");
                 }
@@ -615,6 +774,48 @@ fn on_menu(app: &AppHandle, id: &str) {
         }
         _ => {}
     }
+}
+
+/// The versions in use, for Help → About: the app, the Lou that sites open with, and how updates come.
+fn about_text(app_version: &str, core: &Value, channel: &str) -> String {
+    let lou = match core["version"].as_str() {
+        Some(v) if core["source"] == "updated" => format!("Lou {v} (a fix downloaded after the app came out)"),
+        Some(v) => format!("Lou {v}"),
+        None => "Lou: the version could not be read".to_string(),
+    };
+    let updates = match channel {
+        "portable" => "Updates: with Scoop (scoop update lou-desktop) or a new zip.",
+        "package" => "Updates: install the new .deb package.",
+        _ => "Updates: Lou Desktop updates itself (Check for updates in the start window).",
+    };
+    format!("Lou Desktop {app_version}\n{lou}\n\n{updates}")
+}
+
+/// Windows: the menu bar is drawn dark by muda, in the paint messages Windows sends for it. After a resize, maximize or
+/// move to another screen, Windows 10 can repaint the bar without them, and it turns light under a dark title bar.
+/// Each window names its theme explicitly (so muda doesn't second-guess it) and asks for a fresh menu bar paint after
+/// those changes, which goes through muda again. A system theme switch reaches windows opened after it.
+fn pin_theme(w: &tauri::WebviewWindow) {
+    #[cfg(windows)]
+    {
+        if let Ok(theme) = w.theme() {
+            let _ = w.set_theme(Some(theme));
+        }
+        let me = w.clone();
+        w.on_window_event(move |event| {
+            if matches!(
+                event,
+                WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Focused(_) | WindowEvent::ThemeChanged(_)
+            ) {
+                if let Ok(hwnd) = me.hwnd() {
+                    // SAFETY: the window's own handle, on the main thread (window events arrive there)
+                    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::DrawMenuBar(hwnd.0 as _) };
+                }
+            }
+        });
+    }
+    #[cfg(not(windows))]
+    let _ = w;
 }
 
 /// Site files named on the command line (Windows and Linux "Open with", and a second launch).
@@ -652,12 +853,14 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
+        // its own page script would catch target=_blank clicks and ask over IPC, which the local site may not do
+        // (they then did nothing); site windows send such links through their new-window handler instead
+        .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Sites::default())
         // without it (no loopback port?) sites still open; PHP then keeps secrets in its encrypted fallback file
         .manage(Secrets(secrets::Broker::start(Box::new(secrets::Keychain)).ok()))
-        .invoke_handler(tauri::generate_handler![recent_sites, open_dialog, new_dialog, open_recent, core_status, core_check, core_update, app_status, app_check, app_update])
+        .invoke_handler(tauri::generate_handler![recent_sites, open_dialog, new_dialog, open_recent, core_status, core_check, core_update, app_status, app_check, app_update, open_releases])
         .setup(|app| {
             let handle = app.handle().clone();
             app.set_menu(menu(&handle)?)?;
@@ -714,4 +917,35 @@ pub fn run() {
         }
         _ => {}
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn view_key_is_added_to_local_links() {
+        let u = with_view_key("http://127.0.0.1:5000/en/?x=1".parse().unwrap(), "k");
+        assert_eq!(u.as_str(), "http://127.0.0.1:5000/en/?x=1&lou-desktop-view=k");
+    }
+
+    #[test]
+    fn only_known_menu_items_can_be_asked_for() {
+        assert_eq!(menu_request(&"http://127.0.0.1:5000/_lou-desktop-menu/browser".parse().unwrap()), Some("browser"));
+        assert_eq!(menu_request(&"http://127.0.0.1:5000/_lou-desktop-menu/reload".parse().unwrap()), None);
+        assert_eq!(menu_request(&"http://127.0.0.1:5000/en/".parse().unwrap()), None);
+        for id in MENU_KEYS {
+            assert!(SHORTCUTS_JS.contains(&format!("'{id}'")), "{id} has a key");
+        }
+    }
+
+    #[test]
+    fn about_names_both_versions() {
+        let t = about_text("0.1.0", &json!({"ok": true, "version": "0.13.0", "source": "bundled"}), "portable");
+        assert!(t.starts_with("Lou Desktop 0.1.0\nLou 0.13.0\n"), "{t}");
+        assert!(t.contains("Scoop"), "{t}");
+        let t = about_text("0.1.0", &json!({"ok": true, "version": "0.13.1", "source": "updated"}), "app");
+        assert!(t.contains("Lou 0.13.1 (a fix downloaded"), "{t}");
+        assert!(about_text("0.1.0", &Value::Null, "app").contains("could not be read"));
+    }
 }
