@@ -1,7 +1,12 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "start",
-  "description": "The start window (local HTML) may call the app's own commands. Site windows load http://127.0.0.1 and get no capability, so the site and the admin can't reach the app.",
-  "windows": ["start"],
-  "permissions": ["core:default"]
+  "description": "The app's own local HTML windows (start, assistants) may call the app's commands. Site windows load http://127.0.0.1 and get no capability, so the site and the admin can't reach the app.",
+  "windows": [
+    "start",
+    "assistants"
+  ],
+  "permissions": [
+    "core:default"
+  ]
 }

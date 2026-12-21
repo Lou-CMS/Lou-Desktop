@@ -263,6 +263,21 @@ jobs:
           fi
           ls -la dist
 
+      - name: Assistants (lou-desktop mcp over stdio)
+        timeout-minutes: 2
+        run: |
+          # the built program, the way an assistant app starts it: no window, MCP on stdin/stdout
+          case "${{ matrix.name }}" in
+            windows-*) exe="portable/$(cat dist/windows-exe.txt)" ;;
+            macos-*) app=$(ls -d src-tauri/target/release/bundle/macos/*.app); exe="$app/Contents/MacOS/$(ls "$app/Contents/MacOS" | grep -v '^lou-php' | head -n 1)" ;;
+            *) exe=src-tauri/target/release/lou-desktop ;;
+          esac
+          printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"ci"}}}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+            '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_open_sites","arguments":{}}}' | "$exe" mcp > mcp.txt
+          head -c 600 mcp.txt; echo
+          grep -q '"name":"lou-desktop"' mcp.txt && grep -q '"describe_site"' mcp.txt && grep -q 'No site is open' mcp.txt
+
       - name: Rust tests (secrets broker)
         if: startsWith(matrix.os, 'ubuntu')
         run: cd src-tauri && cargo test --lib

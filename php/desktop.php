@@ -17,6 +17,7 @@ declare(strict_types=1);
  *   php desktop.php core-check                        is there a newer Lou of the same line (GitHub)?
  *   php desktop.php core-update                       download, verify and switch to it (see CoreUpdates)
  *   php desktop.php check                             PHP version and extensions (for the CI smoke test)
+ *   php desktop.php mcp                               MCP over stdio for assistant apps (`lou-desktop mcp`, see Mcp\Stdio)
  */
 
 use Lou\Http\CurlHttpClient;
@@ -41,6 +42,17 @@ function out(array $data): never
 
 $args = array_slice($argv, 1);
 $arg = static fn (int $i): string => $args[$i] ?? throw new \LouDesktop\DesktopException('Missing argument ' . $i . ' for ' . ($args[0] ?? 'the command'));
+
+if (($args[0] ?? '') === 'mcp') {
+    // not one JSON line: a conversation on stdin/stdout until the assistant app closes it
+    $data = (string) getenv('LOU_DESKTOP_DATA');
+    if ($data === '') {
+        fwrite(STDERR, "LOU_DESKTOP_DATA is not set.\n");
+        exit(1);
+    }
+    (new \LouDesktop\Mcp\Stdio(new \LouDesktop\Mcp\OpenSites($data)))->serve(STDIN, STDOUT);
+    exit(0);
+}
 
 try {
     switch ($args[0] ?? '') {
@@ -99,7 +111,7 @@ try {
             out(['ok' => $missing === [] && function_exists('imagewebp'), 'php' => PHP_VERSION, 'os' => PHP_OS_FAMILY,
                 'missing' => $missing, 'webp' => function_exists('imagewebp'), 'extensions' => get_loaded_extensions()]);
         default:
-            out(['ok' => false, 'error' => 'Usage: php desktop.php open|import|save|export|new|info|deploy|core|core-check|core-update|check …']);
+            out(['ok' => false, 'error' => 'Usage: php desktop.php open|import|save|export|new|info|deploy|core|core-check|core-update|check|mcp …']);
     }
 } catch (\Throwable $e) {
     out(['ok' => false, 'error' => $e->getMessage()]);

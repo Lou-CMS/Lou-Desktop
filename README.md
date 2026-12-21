@@ -81,6 +81,16 @@ Tauri window (system webview)  ──http──▶  bundled static PHP, php -S 1
   Service), secrets go to an encrypted file in the app's data folder instead (`secrets/<site id>.json`, sealed
   with a key in `secrets/key`). PHP side: `LouDesktop\Secrets::forSite($workDir)`. A copy of a `.lou` file
   keeps the site id, so it shares the secrets.
+- **Assistants (MCP).** `lou-desktop mcp` is a local MCP server over stdio for Claude Desktop and other
+  assistant apps; Help → Connect an AI assistant adds it to Claude Desktop's `claude_desktop_config.json` (a copy
+  of the old file stays next to it as `.json.bak`) or shows the command for other apps. That process opens no
+  window: it runs the bundled PHP with `desktop.php mcp` (`php/src/Mcp/Stdio.php`), which lists Lou's own MCP
+  tools plus `list_open_sites` and `use_site`, and passes each call to a site window's PHP server
+  (`POST /_lou-desktop/mcp`, run by `Mcp/SiteCall.php`). The app keeps the open sites in
+  `<app data>/open-sites.json` (site id, name, port, and a per-launch MCP key for each window's server). That
+  endpoint wants the key in a header and refuses anything with an `Origin` header, so no web page gets in. As
+  on a server, the assistant works in its own draft and its changes wait in Review. It works on the only open
+  site, or the one in front, and stays with it; a closed site is reported, not swapped for another.
 
 ## Install
 

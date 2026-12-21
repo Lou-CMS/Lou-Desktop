@@ -5,6 +5,7 @@
 //! 127.0.0.1 with a per-launch key, and closing the window packs the working copy back into the file.
 //! All CMS logic stays in PHP (php/ and Lou core in lou/).
 
+mod mcp;
 mod php;
 mod secrets;
 
@@ -80,6 +81,11 @@ struct Site {
     secrets_token: Option<String>,
     /// the local site for the person's own browser (with the view key: the site, never the admin)
     browser_url: String,
+    /// for assistants (open-sites.json, mcp.rs): the site's id, its server's port and MCP key, when it was last in front
+    id: String,
+    port: u16,
+    mcp_key: String,
+    focused: u128,
 }
 
 /// The secrets broker (secrets.rs), when it could start.
@@ -94,7 +100,11 @@ struct Sites {
 }
 
 fn php(app: &AppHandle) -> Result<Php, String> {
-    let res = php::plain(app.path().resource_dir().map_err(|e| e.to_string())?);
+    php_at(php::plain(app.path().resource_dir().map_err(|e| e.to_string())?), data_dir(app))
+}
+
+/// The bundled PHP for the app's resource and data folders (also used by `lou-desktop mcp`, which has no app).
+pub(crate) fn php_at(res: PathBuf, data: PathBuf) -> Result<Php, String> {
     let mut p = Php::locate(&res)?;
     // `cargo tauri dev`: resources aren't copied, use the repository's folders
     if !res.join("php-scripts").join("desktop.php").is_file() {
@@ -103,8 +113,8 @@ fn php(app: &AppHandle) -> Result<Php, String> {
         p.core = repo.join("lou");
     }
     // a newer Lou of the same line, downloaded and verified by "Check for updates", wins over the bundled one
-    p.updates = data_dir(app).join("lou-core");
-    p.data = data_dir(app);
+    p.updates = data.join("lou-core");
+    p.data = data;
     Ok(p)
 }
 
@@ -191,6 +201,7 @@ fn open_site(app: &AppHandle, file: &Path) -> Result<(), String> {
     let admin = opened["admin"].as_str().unwrap_or("/_lou/admin.php").to_string();
     let key = php::new_key();
     let view_key = php::new_key();
+    let mcp_key = php::new_key();
     // the site's own secrets only: the token is tied to the site id in its .lou/site.json
     let broker = app.state::<Secrets>().0.clone();
     let token = match (&broker, opened["id"].as_str()) {
@@ -201,7 +212,7 @@ fn open_site(app: &AppHandle, file: &Path) -> Result<(), String> {
         (Some(b), Some(t)) => Some(format!("{} {t}", b.port)),
         _ => None,
     };
-    let (server, port, server_ms) = match php.serve(&work, &key, &view_key, secrets_env.as_deref()) {
+    let (server, port, server_ms) = match php.serve(&work, &key, &view_key, &mcp_key, secrets_env.as_deref()) {
         Ok(v) => v,
         Err(e) => {
             forget_token(app, &token);
@@ -274,6 +285,21 @@ fn open_site(app: &AppHandle, file: &Path) -> Result<(), String> {
         name: name.clone(),
         secrets_token: token,
         browser_url: format!("http://127.0.0.1:{port}/?lou-desktop-view={view_key}"),
+        id: opened["id"].as_str().unwrap_or_default().to_string(),
+        port,
+        mcp_key,
+        focused: now_ms(),
+    });
+    write_open_sites(app);
+    let focus_app = app.clone();
+    let focus_label = label.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::Focused(true) = event {
+            if let Some(s) = focus_app.state::<Sites>().open.lock().unwrap().get_mut(&focus_label) {
+                s.focused = now_ms();
+            }
+            write_open_sites(&focus_app);
+        }
     });
     remember(app, &file, &name);
     let _ = app.emit("recent-changed", ());
@@ -284,6 +310,35 @@ fn open_site(app: &AppHandle, file: &Path) -> Result<(), String> {
         let _ = start.close();
     }
     Ok(())
+}
+
+fn now_ms() -> u128 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)
+}
+
+/// <app data>/open-sites.json: the open sites for `lou-desktop mcp` (php/src/Mcp/OpenSites.php reads it). Only the
+/// person's own programs can read the app's data folder, and the keys in it change with every launch.
+fn write_open_sites(app: &AppHandle) {
+    let sites: Vec<Value> = app
+        .state::<Sites>()
+        .open
+        .lock()
+        .unwrap()
+        .values()
+        .filter(|s| !s.id.is_empty())
+        .map(|s| json!({ "id": s.id, "name": s.name, "file": s.file, "port": s.port, "mcp_key": s.mcp_key, "focused": s.focused as u64 }))
+        .collect();
+    let dir = data_dir(app);
+    let _ = std::fs::create_dir_all(&dir);
+    let tmp = dir.join("open-sites.json.tmp");
+    if std::fs::write(&tmp, json!({ "sites": sites }).to_string()).is_ok() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        }
+        let _ = std::fs::rename(&tmp, dir.join(mcp::OPEN_SITES));
+    }
 }
 
 fn forget_token(app: &AppHandle, token: &Option<String>) {
@@ -350,6 +405,7 @@ fn on_close(window: &WebviewWindow) {
                         let _ = s.server.wait();
                         forget_token(&app, &s.secrets_token);
                     }
+                    write_open_sites(&app);
                     // closing the last site window quits the app (the start window doesn't come back)
                     let _ = w.destroy();
                 }
@@ -398,6 +454,47 @@ fn show_start(app: &AppHandle) {
             }
         }
     });
+}
+
+const ASSISTANTS: &str = "assistants";
+
+/// Help → Connect an AI assistant: how to give Claude Desktop (or another assistant app) the open sites (ui/assistants.html).
+fn show_assistants(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window(ASSISTANTS) {
+        let _ = w.set_focus();
+        return;
+    }
+    if let Ok(w) = WebviewWindowBuilder::new(app, ASSISTANTS, WebviewUrl::App("assistants.html".into()))
+        .title(format!("Connect an AI assistant - {}", app_title(app)))
+        .inner_size(640.0, 600.0)
+        .build()
+    {
+        pin_theme(&w);
+    }
+}
+
+fn this_program() -> Result<PathBuf, String> {
+    std::env::current_exe().map(php::plain).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn assistant_info() -> Result<Value, String> {
+    let exe = this_program()?;
+    let claude = mcp::claude_config();
+    let connected = claude.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|c| mcp::connected(&c, &exe));
+    let snippet = json!({ "mcpServers": { mcp::SERVER_NAME: mcp::server_entry(&exe) } });
+    Ok(json!({
+        "command": exe,
+        "args": ["mcp"],
+        "snippet": serde_json::to_string_pretty(&snippet).unwrap_or_default(),
+        "claude": { "installed": claude.is_some(), "connected": connected },
+    }))
+}
+
+#[tauri::command]
+fn claude_connect() -> Result<(), String> {
+    let file = mcp::claude_config().ok_or("Claude Desktop isn't installed for this user.")?;
+    mcp::connect_claude(&file, &this_program()?)
 }
 
 /// What can be dropped on the start window: a site file, or a zip to import.
@@ -696,6 +793,7 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             true,
             &[
                 &MenuItem::with_id(app, "about", "About Lou Desktop", true, None::<&str>)?,
+                &MenuItem::with_id(app, "assistants", "Connect an AI assistant…", true, None::<&str>)?,
                 &PredefinedMenuItem::separator(app)?,
                 &PredefinedMenuItem::hide(app, None)?,
                 &PredefinedMenuItem::quit(app, None)?,
@@ -705,7 +803,16 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     }
     #[allow(unreachable_code)]
     {
-        let help = Submenu::with_items(app, "Help", true, &[&MenuItem::with_id(app, "about", "About Lou Desktop", true, None::<&str>)?])?;
+        let help = Submenu::with_items(
+            app,
+            "Help",
+            true,
+            &[
+                &MenuItem::with_id(app, "assistants", "Connect an AI assistant…", true, None::<&str>)?,
+                &PredefinedMenuItem::separator(app)?,
+                &MenuItem::with_id(app, "about", "About Lou Desktop", true, None::<&str>)?,
+            ],
+        )?;
         Menu::with_items(app, &[&file, &edit, &view, &help])
     }
 }
@@ -757,6 +864,7 @@ fn on_menu_from(app: &AppHandle, id: &str, from: Option<&str>) {
             }
         }
         "quit" => app.exit(0),
+        "assistants" => show_assistants(app),
         "about" => {
             let app = app.clone();
             std::thread::spawn(move || {
@@ -840,8 +948,16 @@ fn open_all(app: &AppHandle, files: Vec<PathBuf>) {
     }
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
-pub fn run() {
+/// The program: `lou-desktop mcp` serves an assistant app (mcp.rs, no window); anything else is the app.
+pub fn main() {
+    let context = tauri::generate_context!();
+    if std::env::args().nth(1).as_deref() == Some("mcp") {
+        std::process::exit(mcp::serve(context.package_info(), &context.config().identifier));
+    }
+    run(context);
+}
+
+fn run(context: tauri::Context<tauri::Wry>) {
     let app = tauri::Builder::default()
         // a second launch (double-clicking another .lou file) hands its files to this one and quits
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
@@ -860,11 +976,16 @@ pub fn run() {
         .manage(Sites::default())
         // without it (no loopback port?) sites still open; PHP then keeps secrets in its encrypted fallback file
         .manage(Secrets(secrets::Broker::start(Box::new(secrets::Keychain)).ok()))
-        .invoke_handler(tauri::generate_handler![recent_sites, open_dialog, new_dialog, open_recent, core_status, core_check, core_update, app_status, app_check, app_update, open_releases])
+        .invoke_handler(tauri::generate_handler![
+            recent_sites, open_dialog, new_dialog, open_recent, core_status, core_check, core_update, app_status, app_check, app_update, open_releases,
+            assistant_info, claude_connect
+        ])
         .setup(|app| {
             let handle = app.handle().clone();
             app.set_menu(menu(&handle)?)?;
             app.on_menu_event(|app, e| on_menu(app, e.id().as_ref()));
+            // no site is open yet: an open-sites.json left by a crash would send assistants to dead servers
+            write_open_sites(&handle);
             let cwd = std::env::current_dir().unwrap_or_default();
             let files = files_in(&std::env::args().collect::<Vec<_>>(), &cwd);
             if files.is_empty() {
@@ -874,7 +995,7 @@ pub fn run() {
             }
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building Lou Desktop");
 
     app.run(|app, event| match event {
@@ -914,6 +1035,7 @@ pub fn run() {
             for (_, mut s) in app.state::<Sites>().open.lock().unwrap().drain() {
                 let _ = s.server.kill();
             }
+            write_open_sites(app);
         }
         _ => {}
     });

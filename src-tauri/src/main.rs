@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    lou_desktop_lib::run()
+    lou_desktop_lib::main()
 }

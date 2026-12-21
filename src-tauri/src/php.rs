@@ -57,7 +57,7 @@ impl Php {
         Ok(Php { binary, scripts: resource_dir.join("php-scripts"), core: resource_dir.join("lou"), updates: PathBuf::new(), data: PathBuf::new() })
     }
 
-    fn command(&self) -> Command {
+    pub(crate) fn command(&self) -> Command {
         let mut c = Command::new(&self.binary);
         // no php.ini of the user's system: the same settings everywhere. (Debug builds keep it, so a system PHP
         // with shared extensions can stand in for the static one during development.)
@@ -103,7 +103,8 @@ impl Php {
 
     /// Start the local server of one site window on 127.0.0.1 and wait until it answers.
     /// `secrets`: "<broker port> <token>" for this site's secrets (secrets.rs), if the broker runs.
-    pub fn serve(&self, work: &Path, key: &str, view_key: &str, secrets: Option<&str>) -> Result<(Child, u16, u128), String> {
+    /// `mcp_key`: what `lou-desktop mcp` shows to pass assistants' calls to this window (mcp.rs).
+    pub fn serve(&self, work: &Path, key: &str, view_key: &str, mcp_key: &str, secrets: Option<&str>) -> Result<(Child, u16, u128), String> {
         let started = Instant::now();
         let port = free_port()?;
         let docroot = work.join("var").join("desktop-docroot");
@@ -121,6 +122,7 @@ impl Php {
             .env("LOU_DESKTOP_SITE", work)
             .env("LOU_DESKTOP_KEY", key)
             .env("LOU_DESKTOP_VIEW_KEY", view_key)
+            .env("LOU_DESKTOP_MCP_KEY", mcp_key)
             .env("LOU_DESKTOP_PORT", port.to_string())
             .stdout(Stdio::null())
             .stderr(Stdio::from(log));

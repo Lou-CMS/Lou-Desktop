@@ -14,6 +14,8 @@ namespace LouDesktop;
  *   key never stays in the address bar or in the history. Other programs on the computer don't know the key.
  * - "Open the site in your browser" uses a second per-launch key (VIEW_PARAM, VIEW_COOKIE) the same way. It lets a
  *   browser see the site (the local build, previews), never the admin: viewOnly() tells the router.
+ * - Assistants (`lou-desktop mcp`, see Mcp\Stdio) call MCP_PATH with a third per-launch key in the MCP_HEADER header,
+ *   never a cookie, and without an Origin header: browsers always send one with a POST, so no web page gets in.
  */
 final class Gate
 {
@@ -21,6 +23,8 @@ final class Gate
     public const PARAM = 'lou-desktop-key';
     public const VIEW_COOKIE = 'lou_desktop_view';
     public const VIEW_PARAM = 'lou-desktop-view';
+    public const MCP_PATH = '/_lou-desktop/mcp';
+    public const MCP_HEADER = 'X-Lou-Desktop-Mcp';
 
     public function __construct(private readonly string $key, private readonly int $port, private readonly string $viewKey = '')
     {
@@ -73,5 +77,11 @@ final class Gate
             return ['status' => 403, 'body' => 'Forbidden'];
         }
         return null;
+    }
+
+    /** Whether an assistant's call to MCP_PATH may go on: this window's server, its MCP key, and no browser. */
+    public function mcpAllowed(string $host, string $origin, string $given, string $mcpKey): bool
+    {
+        return strtolower($host) === "127.0.0.1:$this->port" && $origin === '' && strlen($mcpKey) >= 32 && $this->valid($mcpKey, $given);
     }
 }

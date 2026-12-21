@@ -27,4 +27,6 @@ files to any web host.
 - Closing the last site window quits Lou Desktop.
 - A tidier start window: recent sites show when they were opened; updates are one quiet line, with a card only
   when there is something to install (portable copies get the Scoop command and a download link).
+- Connect Claude Desktop or another assistant app (Help → Connect an AI assistant): it works on the site open in
+  Lou Desktop through Lou's MCP tools, and its changes wait in Review.
 - Comes with Lou 0.13.0.

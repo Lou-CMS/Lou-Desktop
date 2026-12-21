@@ -68,3 +68,8 @@ footer .icon.warn { background: var(--warn); mask: url('data:image/svg+xml,<svg 
 
 body.dropping main { outline: 3px dashed var(--link); outline-offset: -.75rem; border-radius: 1rem; }
 body.dropping .hint { color: var(--link); font-weight: 600; }
+
+/* Connect an AI assistant (assistants.html) */
+.plain { margin: 0; font-size: .95rem; }
+.card code { overflow-wrap: anywhere; }
+.card pre.notes { font: .8rem Consolas, "SF Mono", monospace; padding: .55rem .75rem; border-radius: .4rem; background: var(--code); border: 1px solid var(--line); }

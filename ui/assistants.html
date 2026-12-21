@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connect an AI assistant</title>
+<link rel="stylesheet" href="start.css">
+<script src="assistants.js" defer></script>
+</head>
+<body>
+<main>
+  <header>
+    <img src="icon.svg" alt="" width="44" height="44">
+    <div>
+      <h1>Connect an AI assistant</h1>
+      <p class="lead">Let Claude, or another assistant app on this computer, work on the site you have open here.</p>
+    </div>
+  </header>
+  <p class="plain">The assistant reads and edits the site in its own draft. Nothing changes until you look at its changes in <strong>Review</strong> and publish them, as with your own edits. It works on the site whose window is open, and on nothing else on this computer.</p>
+
+  <div class="card quiet" id="claude">
+    <div class="top"><strong>Claude Desktop</strong><span class="have" id="claude-state"></span></div>
+    <p id="claude-text">Checking…</p>
+    <div class="row"><button type="button" id="claude-add" hidden>Add to Claude Desktop</button></div>
+  </div>
+
+  <div class="card quiet">
+    <div class="top"><strong>Other assistant apps</strong></div>
+    <p>Apps that start local MCP servers (Claude Code, Cursor, VS Code and others) need this command, or this setting:</p>
+    <div class="row"><code id="command"></code><button type="button" id="copy-command" class="secondary">Copy</button></div>
+    <details>
+      <summary>As JSON settings</summary>
+      <pre class="notes" id="snippet"></pre>
+      <div class="row"><button type="button" id="copy-snippet" class="secondary">Copy</button></div>
+    </details>
+  </div>
+  <p class="hint">An assistant can only reach a site while its window is open in Lou Desktop.</p>
+</main>
+</body>
+</html>

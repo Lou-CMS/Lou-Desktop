@@ -68,6 +68,9 @@ try {
     $key = str_repeat('k', 64);
     $gate = new Gate($key, 4000);
     check($gate->check('127.0.0.1:4000', '/x', [], [])['status'] === 403, 'gate: no key is refused');
+    $mk = str_repeat('m', 64);
+    check($gate->mcpAllowed('127.0.0.1:4000', '', $mk, $mk) && !$gate->mcpAllowed('127.0.0.1:4000', '', '', '') && !$gate->mcpAllowed('127.0.0.1:4000', '', 'short', 'short'),
+        'gate: assistants need a long MCP key; no key set means no assistants');
     check($gate->check('127.0.0.1:4000', '/x', [], [Gate::COOKIE => 'nope'])['status'] === 403, 'gate: wrong cookie is refused');
     check($gate->check('127.0.0.1:4000', '/x', [], [Gate::COOKIE => $key]) === null, 'gate: right cookie passes');
     check($gate->check('localhost:4000', '/x', [], [Gate::COOKIE => $key])['status'] === 403, 'gate: other Host (DNS rebinding) is refused');
@@ -861,7 +864,9 @@ try {
     $viewKey = bin2hex(random_bytes(32));
     $t = hrtime(true);
     Files::ensureDir("$work/var/desktop-docroot");
-    $env = getenv() + ['LOU_DESKTOP_SITE' => $work, 'LOU_DESKTOP_KEY' => $key, 'LOU_DESKTOP_VIEW_KEY' => $viewKey, 'LOU_DESKTOP_PORT' => (string) $port, 'LOU_DESKTOP_CORE' => LOU_DESKTOP_CORE];
+    $mcpKey = bin2hex(random_bytes(32));
+    $env = getenv() + ['LOU_DESKTOP_SITE' => $work, 'LOU_DESKTOP_KEY' => $key, 'LOU_DESKTOP_VIEW_KEY' => $viewKey, 'LOU_DESKTOP_MCP_KEY' => $mcpKey,
+        'LOU_DESKTOP_PORT' => (string) $port, 'LOU_DESKTOP_CORE' => LOU_DESKTOP_CORE];
     $ini = php_ini_loaded_file() === false ? ['-n'] : [];
     $proc = proc_open(array_merge([PHP_BINARY], $ini, ['-d', 'display_errors=0', '-S', "127.0.0.1:$port", '-t', "$work/var/desktop-docroot", dirname(__DIR__) . '/router.php']),
         [0 => ['file', PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null', 'r'], 1 => ['file', "$tmp/server.log", 'a'], 2 => ['file', "$tmp/server.log", 'a']], $pipes, $work, $env);
@@ -981,6 +986,64 @@ try {
     check($state === 'done' && is_file("$webOut/index.html"), 'publish: the background publish finishes ' . json_encode((new \LouDesktop\Deploy\Status($work))->read()));
     $progress = $http('GET', "$admin?r=publish-status", $cookie());
     check($progress['status'] === 200 && str_contains($progress['body'], 'Published to Web'), 'publish: the status page says how it went');
+
+    // ---------------------------------------------------------------- assistants: `lou-desktop mcp` (stdio) → the window's server
+    $mcpCall = static fn (array $headers, string $body = '{"tool":"describe_site","arguments":{},"client":"Test"}') => $http('POST', Gate::MCP_PATH, $headers + ['Content-Type' => 'application/json', 'Content-Length' => (string) strlen($body)], $body);
+    check($mcpCall([])['status'] === 403, 'mcp: the server refuses a call without the MCP key');
+    check($mcpCall([Gate::MCP_HEADER => $key])['status'] === 403, 'mcp: the window\'s own key is not the MCP key');
+    check($mcpCall([Gate::MCP_HEADER => $mcpKey, 'Origin' => "http://127.0.0.1:$port"])['status'] === 403, 'mcp: never from a browser (Origin)');
+    check($mcpCall([Gate::MCP_HEADER => $mcpKey, 'Host' => "evil.example:$port"])['status'] === 403, 'mcp: never with another Host');
+    check($http('GET', Gate::MCP_PATH, [Gate::MCP_HEADER => $mcpKey])['status'] === 403, 'mcp: POST only');
+    $direct = json_decode($mcpCall([Gate::MCP_HEADER => $mcpKey])['body'], true);
+    check(($direct['ok'] ?? false) && str_contains((string) json_encode($direct['result'] ?? ''), 'templates'), 'mcp: the server runs Lou\'s tool ' . substr((string) json_encode($direct), 0, 200));
+
+    $dataDir = "$tmp/app-data";
+    Files::ensureDir($dataDir);
+    $siteId = (string) ($info['id'] ?? 'site-id');
+    $register = static fn (array $sites) => file_put_contents("$dataDir/" . \LouDesktop\Mcp\OpenSites::FILE, json_encode(['sites' => $sites]));
+    $stdio = new \LouDesktop\Mcp\Stdio(new \LouDesktop\Mcp\OpenSites($dataDir), 60);
+    $text = static fn (?array $r): string => (string) ($r['result']['content'][0]['text'] ?? '');
+    $tool = static fn (string $name, array $args = [], int $id = 3): ?array => $stdio->message(['jsonrpc' => '2.0', 'id' => $id, 'method' => 'tools/call', 'params' => ['name' => $name, 'arguments' => $args]]);
+    $init = $stdio->message(['jsonrpc' => '2.0', 'id' => 1, 'method' => 'initialize', 'params' => ['protocolVersion' => '2025-06-18', 'clientInfo' => ['name' => 'claude-ai', 'title' => 'Claude']]]);
+    check(($init['result']['serverInfo']['name'] ?? '') === 'lou-desktop' && ($init['result']['protocolVersion'] ?? '') === '2025-06-18', 'mcp: initialize');
+    check($stdio->message(['jsonrpc' => '2.0', 'method' => 'notifications/initialized']) === null, 'mcp: notifications get no answer');
+    $names = array_column($stdio->message(['jsonrpc' => '2.0', 'id' => 2, 'method' => 'tools/list'])['result']['tools'] ?? [], 'name');
+    check(in_array('describe_site', $names, true) && in_array('write_site_file', $names, true) && in_array('use_site', $names, true), 'mcp: Lou\'s tools and the site pickers are listed');
+    $r = $tool('describe_site');
+    check(($r['result']['isError'] ?? false) === true && str_contains($text($r), 'No site is open'), 'mcp: with no site open, the assistant is told to ask for one');
+    $register([['id' => $siteId, 'name' => 'Test site', 'file' => "$tmp/x.lou", 'port' => $port, 'mcp_key' => $mcpKey, 'focused' => 2],
+        ['id' => 'other', 'name' => 'Other site', 'file' => "$tmp/y.lou", 'port' => $port, 'mcp_key' => 'wrong-key-' . str_repeat('x', 40), 'focused' => 1]]);
+    $r = $tool('describe_site');
+    check(($r['result']['isError'] ?? true) === false && str_contains($text($r), 'several sites are open') && str_contains($text($r), 'Test site'), 'mcp: the site in front is used, and the assistant hears there are more');
+    $r = $tool('write_site_file', ['path' => 'content/strings/mcp-test.json', 'content' => '{"x": "y"}']);
+    check(($r['result']['isError'] ?? true) === false, 'mcp: a write goes through ' . $text($r));
+    check(is_dir("$work/var/drafts") && glob("$work/var/drafts/llm-claude-*") !== [], 'mcp: into the assistant\'s own draft, named after the client');
+    check(!is_file("$work/site/content/strings/mcp-test.json"), 'mcp: nothing changes on the site before Review');
+    check(str_contains($text($tool('list_open_sites')), 'Test site (you are working on this one)'), 'mcp: list_open_sites names the site in use');
+    $r = $tool('use_site', ['name' => 'Nope']);
+    check(($r['result']['isError'] ?? false) === true && str_contains($text($r), 'Other site'), 'mcp: use_site with an unknown name lists the open ones');
+    check(str_contains($text($tool('use_site', ['name' => 'other site'])), 'Working on "Other site"'), 'mcp: use_site picks another site');
+    $r = $tool('describe_site');
+    check(($r['result']['isError'] ?? false) === true && str_contains($text($r), 'refused'), 'mcp: a wrong key is refused by that site\'s server');
+    $register([]);
+    $r = $tool('describe_site');
+    check(($r['result']['isError'] ?? false) === true && str_contains($text($r), 'was closed'), 'mcp: a closed site is reported, not swapped for another');
+    $r = $stdio->message(['jsonrpc' => '2.0', 'id' => 9, 'method' => 'nope']);
+    check(($r['error']['code'] ?? 0) === -32601, 'mcp: unknown methods are JSON-RPC errors');
+
+    // the command the assistant app starts, over real stdin/stdout
+    $register([['id' => $siteId, 'name' => 'Test site', 'file' => "$tmp/x.lou", 'port' => $port, 'mcp_key' => $mcpKey, 'focused' => 1]]);
+    $p = proc_open(array_merge([PHP_BINARY], $ini, [dirname(__DIR__) . '/desktop.php', 'mcp']), [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['file', "$tmp/mcp.log", 'a']], $pipes, $tmp,
+        getenv() + ['LOU_DESKTOP_DATA' => $dataDir, 'LOU_DESKTOP_CORE' => LOU_DESKTOP_CORE]);
+    fwrite($pipes[0], json_encode(['jsonrpc' => '2.0', 'id' => 1, 'method' => 'initialize', 'params' => ['protocolVersion' => '2025-06-18', 'clientInfo' => ['name' => 'test']]]) . "\n"
+        . json_encode(['jsonrpc' => '2.0', 'method' => 'notifications/initialized']) . "\n"
+        . json_encode(['jsonrpc' => '2.0', 'id' => 2, 'method' => 'tools/call', 'params' => ['name' => 'read_site_file', 'arguments' => ['path' => 'config.php']]]) . "\n");
+    fclose($pipes[0]);
+    $lines = array_values(array_filter(explode("\n", (string) stream_get_contents($pipes[1]))));
+    fclose($pipes[1]);
+    proc_close($p);
+    $last = json_decode((string) end($lines), true);
+    check(count($lines) === 2 && ($last['id'] ?? null) === 2 && str_contains($text($last), 'base_url'), 'mcp: desktop.php mcp answers over stdio ' . substr(implode(' ', $lines), 0, 300) . (string) @file_get_contents("$tmp/mcp.log"));
 
     proc_terminate($proc);
     proc_close($proc);
