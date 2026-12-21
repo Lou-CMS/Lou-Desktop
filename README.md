@@ -117,6 +117,9 @@ portable zip, the update files with their signatures, `latest.json` (what instal
 `SHA256SUMS` and the Scoop manifest, which it also commits to `bucket/lou-desktop.json` on main. Nobody pushes
 tags. The release notes are the version's changelog section (`php php/release.php notes`).
 
+Test builds handed out before a release bump the patch version too (0.1.1, 0.1.2, …), so the version in the
+window title always names one build. While the changelog says `## Unreleased`, nothing is released.
+
 The update files are signed with the `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
 secrets; the matching public key is `plugins.updater.pubkey` in `src-tauri/tauri.conf.json`. Make the pair on your
 own computer with `php php/UpdaterKey.php` (plain PHP with sodium, the same format as `cargo tauri signer

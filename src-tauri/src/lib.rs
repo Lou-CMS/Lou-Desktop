@@ -27,7 +27,14 @@ use tauri_plugin_updater::UpdaterExt;
 use php::Php;
 
 const START: &str = "start";
-const TITLE_SUFFIX: &str = " - Lou Desktop";
+/// Window titles name the app's version, so a test build can't be mistaken for another.
+fn app_title(app: &AppHandle) -> String {
+    format!("Lou Desktop {}", app.package_info().version)
+}
+
+fn site_title(app: &AppHandle, name: &str) -> String {
+    format!("{name} - {}", app_title(app))
+}
 
 /// Windows: while the admin page has the keyboard, WebView2 keeps keys from the window, so the menu's shortcuts never
 /// fire. The page catches them instead and asks for a menu item by opening /_lou-desktop-menu/<id>, which the new-window
@@ -201,7 +208,7 @@ fn open_site(app: &AppHandle, file: &Path) -> Result<(), String> {
     let new_view_key = view_key.clone();
     let (new_admin, new_label) = (admin.clone(), label.clone());
     let window = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url.parse().map_err(|e| format!("{e}"))?))
-        .title(format!("{name}{TITLE_SUFFIX}"))
+        .title(site_title(app, &name))
         // dropped files go to the page (the admin's media uploads), not to the app: on Windows the app's own
         // drop handling would keep them from the page
         .disable_drag_drop_handler()
@@ -304,7 +311,7 @@ fn save_site(app: &AppHandle, label: &str) -> Result<Value, String> {
     if let Ok(info) = php.run(&[OsStr::new("info"), work.as_os_str()]) {
         let name = info["name"].as_str().unwrap_or("Untitled site").to_string();
         if let Some(w) = app.get_webview_window(label) {
-            let _ = w.set_title(&format!("{name}{TITLE_SUFFIX}"));
+            let _ = w.set_title(&site_title(app, &name));
         }
         remember(app, &file, &name);
         if let Some(s) = app.state::<Sites>().open.lock().unwrap().get_mut(label) {
@@ -346,7 +353,7 @@ fn show_start(app: &AppHandle) {
         return;
     }
     let Ok(window) = WebviewWindowBuilder::new(app, START, WebviewUrl::App("index.html".into()))
-        .title("Lou Desktop")
+        .title(app_title(app))
         .inner_size(720.0, 560.0)
         .resizable(true)
         .build()
