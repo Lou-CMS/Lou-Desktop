@@ -966,6 +966,9 @@ try {
             fwrite(STDERR, "--- $f\n" . substr((string) file_get_contents($f), -4000) . "\n");
         }
     }
+    $folderForm = $http('GET', "$admin?r=publish-target&type=folder", $cookie())['body'];
+    check(str_contains($folderForm, 'data-desktop-pick="folder" data-for="s_path" hidden'), 'publish: the folder field has a Browse button (shown by the app)');
+    check(str_contains($http('GET', "$admin?r=publish-target&type=zip", $cookie())['body'], 'data-desktop-pick="zip"'), 'publish: the zip field has a save-as Browse button');
     $csrfTok = rawurlencode($m[1] ?? '');
     $origin = ['Origin' => "http://127.0.0.1:$port"];
     $webOut = "$tmp/published-from-admin";

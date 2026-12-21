@@ -23,6 +23,13 @@ $value = static fn (string $f): string => (string) ($input[$f] ?? ($target['sett
     <label><?= $t($label) ?>
       <input type="password" name="s_<?= $e($field) ?>" autocomplete="off"<?= $required && empty($secretsSaved[$field]) ? ' required' : '' ?> placeholder="<?= !empty($secretsSaved[$field]) ? $t('Saved in the keychain. Leave empty to keep it.') : '' ?>">
     </label>
+    <?php elseif ($kind === 'path'): ?>
+    <?php // Browse… opens the system's own folder picker or save dialog; Lou Desktop's window shows the button (PICK_JS in lib.rs) ?>
+    <label for="s_<?= $e($field) ?>"><?= $t($label) ?></label>
+    <div class="field-row">
+      <input id="s_<?= $e($field) ?>" name="s_<?= $e($field) ?>" value="<?= $e($value($field)) ?>"<?= $required ? ' required' : '' ?> spellcheck="false">
+      <button class="btn" type="button" data-desktop-pick="<?= $type === 'zip' ? 'zip' : 'folder' ?>" data-for="s_<?= $e($field) ?>" hidden><?= $t('Browse…') ?></button>
+    </div>
     <?php else: ?>
     <label><?= $t($label) ?> <input name="s_<?= $e($field) ?>" value="<?= $e($value($field)) ?>"<?= $required ? ' required' : '' ?>></label>
     <?php endif ?>

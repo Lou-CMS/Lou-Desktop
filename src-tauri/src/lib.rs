@@ -66,6 +66,51 @@ addEventListener('click', newTab);
 addEventListener('auxclick', newTab);"#;
 
 /// The menu item a page asked for with SHORTCUTS_JS, if this is such a request.
+/// Browse… buttons on Lou Desktop's own admin screens (the Publish targets' folder and zip fields) open the system's
+/// file dialog: the page opens /_lou-desktop-pick/<folder|zip>/<field id>, the new-window handler shows the dialog and
+/// writes the chosen path into that field. Site windows get no other way to reach the app.
+const PICK_PATH: &str = "/_lou-desktop-pick/";
+const PICK_JS: &str = r#"addEventListener('DOMContentLoaded', function () {
+  document.querySelectorAll('button[data-desktop-pick][data-for]').forEach(function (b) {
+    b.hidden = false;
+    b.addEventListener('click', function () {
+      window.open('/_lou-desktop-pick/' + b.dataset.desktopPick + '/' + encodeURIComponent(b.dataset.for));
+    });
+  });
+});"#;
+
+/// A Browse… request: the dialog's kind and the id of the field to fill (letters, digits, - and _ only).
+fn pick_request(u: &tauri::Url) -> Option<(&str, &str)> {
+    let (kind, field) = u.path().strip_prefix(PICK_PATH)?.split_once('/')?;
+    let ok = !field.is_empty() && field.len() <= 64 && field.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    (matches!(kind, "folder" | "zip") && ok).then_some((kind, field))
+}
+
+/// Shows the dialog for a Browse… button (off the main thread) and puts the chosen path into the page's field.
+fn pick_into(app: &AppHandle, label: &str, kind: &str, field: &str) {
+    let Some(w) = app.get_webview_window(label) else { return };
+    let (app, kind, field) = (app.clone(), kind.to_string(), field.to_string());
+    std::thread::spawn(move || {
+        let dialog = app.dialog().file().set_parent(&w);
+        let picked = if kind == "zip" {
+            dialog.set_title("Publish to this zip file").set_file_name("website.zip").add_filter("Zip file", &["zip"]).blocking_save_file()
+        } else {
+            dialog.set_title("Publish to this folder").blocking_pick_folder()
+        };
+        let Some(Ok(mut path)) = picked.map(|p| p.into_path()) else { return };
+        if kind == "zip" && !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
+            path.set_extension("zip");
+        }
+        let path = php::plain(path);
+        // both values as JSON strings: nothing from the path can become code
+        let _ = w.eval(format!(
+            "(function(){{var i=document.getElementById({});if(i){{i.value={};i.dispatchEvent(new Event('input',{{bubbles:true}}));i.focus();}}}})()",
+            json!(field),
+            json!(path.to_string_lossy())
+        ));
+    });
+}
+
 fn menu_request(u: &tauri::Url) -> Option<&'static str> {
     let id = u.path().strip_prefix(MENU_PATH)?;
     MENU_KEYS.iter().copied().find(|k| *k == id)
@@ -249,6 +294,8 @@ fn open_site(app: &AppHandle, file: &Path) -> Result<(), String> {
         .on_new_window(move |u, _| {
             if let (true, Some(id)) = (same_origin(&u, &new_origin), menu_request(&u)) {
                 on_menu_from(&new_app, id, Some(&new_label));
+            } else if let (true, Some((kind, field))) = (same_origin(&u, &new_origin), pick_request(&u)) {
+                pick_into(&new_app, &new_label, kind, field);
             } else if same_origin(&u, &new_origin) && u.path() == new_admin {
                 // an admin page (middle click, "Open link in new window"): only this window may show the admin
                 if let Some(w) = new_app.get_webview_window(&new_label) {
@@ -262,7 +309,8 @@ fn open_site(app: &AppHandle, file: &Path) -> Result<(), String> {
             tauri::webview::NewWindowResponse::Deny
         })
         .inner_size(1280.0, 860.0)
-        .min_inner_size(720.0, 480.0);
+        .min_inner_size(720.0, 480.0)
+        .initialization_script(PICK_JS);
     #[cfg(windows)]
     let window = window.initialization_script(SHORTCUTS_JS);
     let window = window.build();
@@ -1049,6 +1097,17 @@ mod tests {
     fn view_key_is_added_to_local_links() {
         let u = with_view_key("http://127.0.0.1:5000/en/?x=1".parse().unwrap(), "k");
         assert_eq!(u.as_str(), "http://127.0.0.1:5000/en/?x=1&lou-desktop-view=k");
+    }
+
+    #[test]
+    fn browse_requests_name_a_kind_and_a_plain_field_id() {
+        let u = |p: &str| tauri::Url::parse(&format!("http://127.0.0.1:5000{p}")).unwrap();
+        assert_eq!(pick_request(&u("/_lou-desktop-pick/folder/s_path")), Some(("folder", "s_path")));
+        assert_eq!(pick_request(&u("/_lou-desktop-pick/zip/s_path")), Some(("zip", "s_path")));
+        assert_eq!(pick_request(&u("/_lou-desktop-pick/exe/s_path")), None);
+        assert_eq!(pick_request(&u("/_lou-desktop-pick/folder/a%22b")), None);
+        assert_eq!(pick_request(&u("/_lou-desktop-pick/folder/")), None);
+        assert_eq!(pick_request(&u("/_lou-desktop-menu/save")), None);
     }
 
     #[test]
