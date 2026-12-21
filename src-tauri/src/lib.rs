@@ -50,7 +50,19 @@ const SHORTCUTS_JS: &str = r#"addEventListener('keydown', function (e) {
   e.preventDefault();
   e.stopPropagation();
   window.open('/_lou-desktop-menu/' + id);
-}, true);"#;
+}, true);
+// links that open a new tab (target=_blank, a middle click) go through window.open, which reaches the app's new-window
+// handler on Windows; the webview's own handling of such clicks did nothing there
+function newTab(e) {
+  if (e.defaultPrevented || (e.type === 'click' && e.button !== 0) || (e.type === 'auxclick' && e.button !== 1)) return;
+  var a = e.target.closest && e.target.closest('a[href]');
+  if (!a || a.hasAttribute('download') || !/^https?:/.test(a.href)) return;
+  if (e.type === 'click' && a.target !== '_blank' && !e.ctrlKey && !e.shiftKey) return;
+  e.preventDefault();
+  window.open(a.href);
+}
+addEventListener('click', newTab);
+addEventListener('auxclick', newTab);"#;
 
 /// The menu item a page asked for with SHORTCUTS_JS, if this is such a request.
 fn menu_request(u: &tauri::Url) -> Option<&'static str> {
@@ -225,7 +237,7 @@ fn open_site(app: &AppHandle, file: &Path) -> Result<(), String> {
         // Windows, and a second window of ours didn't open there either.
         .on_new_window(move |u, _| {
             if let (true, Some(id)) = (same_origin(&u, &new_origin), menu_request(&u)) {
-                on_menu(&new_app, id);
+                on_menu_from(&new_app, id, Some(&new_label));
             } else if same_origin(&u, &new_origin) && u.path() == new_admin {
                 // an admin page (middle click, "Open link in new window"): only this window may show the admin
                 if let Some(w) = new_app.get_webview_window(&new_label) {
@@ -699,11 +711,18 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 }
 
 fn on_menu(app: &AppHandle, id: &str) {
+    on_menu_from(app, id, None);
+}
+
+/// A menu item, for the site window `from` when a page asked for it (its own keyboard shortcut): while the page has
+/// the keyboard, Windows doesn't count the window itself as focused, so the focused window can't be asked.
+fn on_menu_from(app: &AppHandle, id: &str, from: Option<&str>) {
+    let site = || from.map(String::from).or_else(|| focused_site(app));
     match id {
         "new" => new_site(app.clone()),
         "open" => pick_and_open(app.clone()),
         "save" | "export" => {
-            let Some(label) = focused_site(app) else {
+            let Some(label) = site() else {
                 error(app, "No site in front", "Open a site first, then use this from its window.");
                 return;
             };
@@ -719,12 +738,16 @@ fn on_menu(app: &AppHandle, id: &str) {
             }
         }
         "close" => {
-            if let Some(w) = app.webview_windows().into_values().find(|w| w.is_focused().unwrap_or(false)) {
+            let w = match from {
+                Some(l) => app.get_webview_window(l),
+                None => app.webview_windows().into_values().find(|w| w.is_focused().unwrap_or(false)),
+            };
+            if let Some(w) = w {
                 let _ = w.close();
             }
         }
         "browser" => {
-            let url = focused_site(app).and_then(|l| app.state::<Sites>().open.lock().unwrap().get(&l).map(|s| s.browser_url.clone()));
+            let url = site().and_then(|l| app.state::<Sites>().open.lock().unwrap().get(&l).map(|s| s.browser_url.clone()));
             match url {
                 Some(u) => {
                     use tauri_plugin_opener::OpenerExt;
@@ -743,7 +766,7 @@ fn on_menu(app: &AppHandle, id: &str) {
             });
         }
         "reload" => {
-            if let Some(label) = focused_site(app) {
+            if let Some(label) = site() {
                 if let Some(w) = app.get_webview_window(&label) {
                     let _ = w.eval("location.reload()");
                 }
