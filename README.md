@@ -113,6 +113,12 @@ and the AppImage download it, check its signature (Tauri's updater, ed25519 key;
 `.deb` don't update themselves: Scoop, a new zip or a new package does. Lou fixes of the bundled line still come in
 between, from Lou's own signed releases.
 
+## Known issues
+
+- **Windows 10: the menu bar can turn light in dark mode** after the window is resized. It starts dark, and stays
+  dark on some machines (a Windows 10 LTSC VM) but not others with the same Windows. The app names each window's
+  theme and repaints the bar after a resize, which wasn't enough everywhere. The menus still work.
+
 ## Releases
 
 A release is a version bump merged to main, like Lou's: set the version in `src-tauri/tauri.conf.json` and
