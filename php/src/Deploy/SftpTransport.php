@@ -14,7 +14,7 @@ use phpseclib3\Net\SFTP;
  * The server's identity: the first publish remembers its host key fingerprint (SHA256:…, like ssh shows), and every
  * later one refuses to send if it changed, the way ssh warns about a changed host key.
  */
-final class SftpTransport implements Transport
+final class SftpTransport implements Transport, SetsAside
 {
     private ?SFTP $s = null;
     /** @var array<string, true> */
@@ -101,6 +101,13 @@ final class SftpTransport implements Transport
             }
             unset($this->made[$dir]);
         }
+    }
+
+    public function setAside(string $rel, string $suffix): bool
+    {
+        $s = $this->conn();
+        $file = $this->path->file($rel);
+        return $s->file_exists($file) && !$s->file_exists($file . $suffix) && $s->rename($file, $file . $suffix);
     }
 
     public function close(): void

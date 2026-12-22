@@ -139,6 +139,10 @@ final class Deployer
             foreach ((new StaticExport($app))->files($tmp) as $rel) {
                 $files[$rel] = (string) hash_file('sha256', "$tmp/$rel");
             }
+            foreach (HostFiles::for($target, $app, $tmp) as $rel => $contents) {
+                file_put_contents("$tmp/$rel", $contents);
+                $files[$rel] = hash('sha256', $contents);
+            }
 
             $transport = ($this->make)($target);
             $whole = $transport instanceof WholeSite;
@@ -161,6 +165,9 @@ final class Deployer
                 $total = count($send) + count($remove);
                 foreach ($send as $rel) {
                     self::stopIfCancelled($status);
+                    if (basename($rel) === '.htaccess' && !isset($last[$rel]) && $transport instanceof SetsAside && $transport->setAside($rel, HostFiles::ASIDE)) {
+                        $built['warnings'][] = "There was a $rel file already. It is still there, as $rel" . HostFiles::ASIDE . '.';
+                    }
                     $transport->put($rel, "$tmp/$rel");
                     if (!$whole) {
                         $done[$rel] = $files[$rel];

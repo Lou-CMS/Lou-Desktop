@@ -9,7 +9,7 @@ namespace LouDesktop\Deploy;
  * PHP. Note: PHP's FTPS encrypts the connection but does not check the server's certificate; SFTP checks the
  * server's identity (SftpTransport).
  */
-final class FtpTransport implements Transport
+final class FtpTransport implements Transport, SetsAside
 {
     /** @var \FTP\Connection|null */
     private ?\FTP\Connection $c = null;
@@ -80,6 +80,15 @@ final class FtpTransport implements Transport
             }
             unset($this->made[$dir]);
         }
+    }
+
+    public function setAside(string $rel, string $suffix): bool
+    {
+        $c = $this->conn();
+        $file = $this->path->file($rel);
+        // the size of a file, -1 for none: works where listings hide names that start with a dot
+        @ftp_raw($c, 'TYPE I');
+        return @ftp_size($c, $file) >= 0 && @ftp_size($c, $file . $suffix) < 0 && @ftp_rename($c, $file, $file . $suffix);
     }
 
     public function close(): void

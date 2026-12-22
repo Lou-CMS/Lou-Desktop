@@ -42,6 +42,17 @@ final class LocalFiles
     }
 
     /**
+     * The files one target gets: hashes() plus what its kind of host needs (HostFiles).
+     * @param array<string, string> $files from hashes()
+     * @param array<string, mixed> $target
+     * @return array<string, string>
+     */
+    public function forTarget(array $files, array $target): array
+    {
+        return array_map(static fn (string $s): string => hash('sha256', $s), HostFiles::for($target, $this->app, $this->app->outputDir())) + $files;
+    }
+
+    /**
      * What a deploy would change at a target that got $sent the last time.
      * @param array<string, string> $files from hashes()
      * @param array<string, string> $sent the target's manifest

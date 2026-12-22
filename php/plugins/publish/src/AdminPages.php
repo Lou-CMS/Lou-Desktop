@@ -26,11 +26,12 @@ final class AdminPages
         $targets = new Targets($work);
         $app = $this->a->app();
         $all = $targets->all();
-        $files = $all === [] ? null : (new LocalFiles($app))->hashes();
+        $local = new LocalFiles($app);
+        $files = $all === [] ? null : $local->hashes();
         $list = [];
         foreach ($all as $id => $t) {
             $manifest = $targets->manifest($id);
-            $list[] = $t + ['manifest' => $manifest, 'changes' => $files === null ? null : array_sum(LocalFiles::changes($files, $manifest['files'] ?? []))];
+            $list[] = $t + ['manifest' => $manifest, 'changes' => $files === null ? null : array_sum(LocalFiles::changes($local->forTarget($files, $t), $manifest['files'] ?? []))];
         }
         return $this->a->page($this->a->tr('Publish to the web'), 'publish', [
             'targets' => $list, 'status' => (new Status($work))->read(),

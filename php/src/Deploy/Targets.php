@@ -22,9 +22,11 @@ final class Targets
     public const TYPES = [
         'folder' => ['label' => 'A folder on this computer', 'settings' => [
             'path' => ['Folder', 'path', true, 'The full path, for example /Users/me/Sites/example or C:\\Sites\\example. Files an earlier publish put there are updated or removed; nothing else in the folder is touched.'],
+            'htaccess' => ['Settings for an Apache web host (.htaccess)', 'bool', false, 'For files that end up on an Apache or LiteSpeed web host. Adds the site\'s own not-found page, real redirects and security headers. A .htaccess file that is there already is kept as .htaccess.before-lou.', false],
         ]],
         'zip' => ['label' => 'A zip file', 'settings' => [
             'path' => ['Zip file', 'path', true, 'The full path of the .zip file to write, for example /Users/me/Desktop/example-site.zip. Each publish writes the whole site again.'],
+            'htaccess' => ['Settings for an Apache web host (.htaccess)', 'bool', false, 'For files that end up on an Apache or LiteSpeed web host. Adds the site\'s own not-found page, real redirects and security headers. A .htaccess file that is there already is kept as .htaccess.before-lou.', false],
         ]],
         'ftp' => ['label' => 'A web host over FTP', 'settings' => [
             'host'     => ['Server', 'text', true, 'From your host, for example ftp.example.com.'],
@@ -33,6 +35,7 @@ final class Targets
             'password' => ['Password', 'secret', true],
             'folder'   => ['Folder on the server', 'text', false, 'Where the site\'s files go, for example /public_html. Empty: the folder you land in after signing in.'],
             'secure'   => ['Encrypted (FTPS)', 'bool', false, 'Recommended. Untick only if your host offers plain FTP alone.', true],
+            'htaccess' => ['Settings for an Apache web host (.htaccess)', 'bool', false, 'Most web hosts use Apache or LiteSpeed. Adds the site\'s own not-found page, real redirects and security headers. A .htaccess file that is there already is kept as .htaccess.before-lou. If the site shows a server error afterwards, untick this and publish again.', true],
         ]],
         'sftp' => ['label' => 'A web host over SFTP (SSH)', 'settings' => [
             'host'        => ['Server', 'text', true, 'For example ssh.example.com.'],
@@ -41,6 +44,7 @@ final class Targets
             'password'    => ['Password', 'secret', false, 'Or the private key\'s passphrase when you give a key.'],
             'private_key' => ['Private key', 'secret', false, 'Paste the whole key (-----BEGIN … KEY----- …) to sign in with a key instead of a password.'],
             'folder'      => ['Folder on the server', 'text', false, 'Where the site\'s files go, for example /var/www/example.com. Empty: your home folder.'],
+            'htaccess' => ['Settings for an Apache web host (.htaccess)', 'bool', false, 'Most web hosts use Apache or LiteSpeed. Adds the site\'s own not-found page, real redirects and security headers. A .htaccess file that is there already is kept as .htaccess.before-lou. If the site shows a server error afterwards, untick this and publish again.', true],
         ]],
         'github' => ['label' => 'GitHub Pages', 'settings' => [
             'repo'   => ['Repository', 'text', true, 'owner/name, for example acme/example-site. In the repository\'s Settings → Pages, choose "Deploy from a branch" and the branch below.'],
@@ -145,7 +149,7 @@ final class Targets
             throw new DeployException($problem);
         }
         // another server, folder or project holds nothing of this site yet: what was sent to the old one doesn't count
-        $place = static fn (array $s): array => array_diff_key($s, self::KEPT, ['secure' => true]);
+        $place = static fn (array $s): array => array_diff_key($s, self::KEPT, ['secure' => true, 'htaccess' => true]);
         if (isset($all[$id]) && $place($all[$id]['settings']) != $place($settings)) {
             @unlink($this->manifestFile($id));
         }

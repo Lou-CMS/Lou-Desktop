@@ -22,6 +22,8 @@ files to any web host.
   A progress bar shows building and sending from the start, and Cancel stops it; the next try sends the rest.
   The Publish page says how many files changed for each place; Publish everything is there for when files on the server
   were changed or deleted by other means.
+- The host gets its settings too: on Netlify and Cloudflare Pages the security headers and real redirects (_headers,
+  _redirects); on Apache web hosts, with a tick box, the same in .htaccess plus the site's own not-found page.
 - Lou Desktop updates itself from its signed GitHub releases (installer and AppImage); the portable zip and Scoop
   update the Scoop way.
 - Windows x64 (installer or portable zip, Scoop), macOS Apple silicon and Intel, Linux x64 (AppImage or .deb).

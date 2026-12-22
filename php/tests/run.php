@@ -404,6 +404,19 @@ try {
         unlink("$work/site/assets/extra/new.txt");
         rmdir("$work/site/assets/extra");
         check($deployer->run($rid)['removed'] >= 1, "$type: a removed file is removed");
+        // the host's settings file: one that was there before Lou is kept under another name
+        $settings = ['host' => $h, 'port' => $p, 'user' => $u, 'password' => $pw, 'folder' => $remoteDir, 'secure' => ''];
+        $targets->save($rid, $type, strtoupper($type), $settings + ['htaccess' => '1'], $sec);
+        $other = Deployer::transport($targets->get($rid), $sec, $targets);
+        file_put_contents("$tmp/old-htaccess", '# from before');
+        $other->open();
+        $other->put('.htaccess', "$tmp/old-htaccess");
+        $other->close();
+        $r = $deployer->run($rid);
+        check($r['sent'] >= 1 && str_contains(implode(' ', $r['warnings']), '.htaccess.before-lou'), "$type: a .htaccess that was there is kept: " . implode(' ', $r['warnings']));
+        check($deployer->run($rid)['sent'] === 0, "$type: with .htaccess, nothing changed, nothing sent");
+        $targets->save($rid, $type, strtoupper($type), $settings, $sec);
+        check($deployer->run($rid)['removed'] >= 1, "$type: unticked, the .htaccess is removed again");
         if ($type === 'sftp') {
             $known = (string) ($targets->get($rid)['settings']['host_key'] ?? '');
             check(str_starts_with($known, 'SHA256:'), 'sftp: the host key is remembered at the first publish');
@@ -415,6 +428,39 @@ try {
         }
         $timings["{$type}_test"] = 'ran';
     }
+
+    // ---------------------------------------------------------------- the host's own settings files
+    $hf = "$tmp/hostfiles";
+    Files::ensureDir("$hf/en");
+    Files::ensureDir("$hf/_lou/search");
+    $built = (string) file_get_contents($copy->app()->outputDir() . '/.htaccess');
+    file_put_contents("$hf/.htaccess", str_replace('# (no redirects)', "RedirectMatch 301 \"^/old\\-page/?$\" \"/new/\"\nRedirectMatch 410 \"^/gone/?$\"\nRedirectMatch 302 \"^/a\\*b/?$\" \"https://example.com/x\"", $built));
+    file_put_contents("$hf/en/.htaccess", "ErrorDocument 404 /en/404.html\n");
+    file_put_contents("$hf/en/404.html", 'x');
+    file_put_contents("$hf/_lou/.htaccess", 'php');
+    file_put_contents("$hf/_lou/search/.htaccess", 'search');
+    $for = static fn (string $type, array $s = []): array => \LouDesktop\Deploy\HostFiles::for(['type' => $type, 'settings' => $s], $copy->app(), $hf);
+    check($for('ftp') === [] && $for('github') === [] && $for('folder', ['htaccess' => false]) === [], 'host files: none unless asked for');
+    $apache = $for('ftp', ['htaccess' => true]);
+    check(array_keys($apache) === ['.htaccess', 'en/.htaccess', '_lou/search/.htaccess'], 'host files: .htaccess for the root, the languages and the search index ' . json_encode(array_keys($apache)));
+    check(!str_contains($apache['.htaccess'], 'php') && !str_contains($apache['.htaccess'], 'includeSubDomains') && !str_contains($apache['.htaccess'], 'well-known/(') && str_contains($apache['.htaccess'], 'Content-Security-Policy')
+        && str_contains($apache['.htaccess'], '"^/old\\-page/?$"') && str_contains($apache['.htaccess'], 'ErrorDocument 404 /404.html') && str_contains($apache['.htaccess'], '<FilesMatch "^\.'), 'host files: the .htaccess says nothing about PHP and keeps the rest');
+    $nfFiles = $for('netlify');
+    check(str_starts_with($nfFiles['_headers'], "/*\n  X-Content-Type-Options: nosniff\n") && str_contains($nfFiles['_headers'], "  Content-Security-Policy: default-src 'self'") && !str_contains($nfFiles['_headers'], 'Strict-Transport'), 'netlify: _headers');
+    check($nfFiles['_redirects'] === "/old-page /new/ 301!\n/old-page/ /new/ 301!\n/en/* /en/404.html 404\n", 'netlify: _redirects ' . $nfFiles['_redirects']);
+    check($for('cloudflare')['_redirects'] === "/old-page /new/ 301\n/old-page/ /new/ 301\n", 'cloudflare: _redirects');
+    $ht = "$tmp/apache-folder";
+    Files::ensureDir($ht);
+    file_put_contents("$ht/.htaccess", '# mine');
+    $hid = $targets->save(null, 'folder', 'Apache', ['path' => $ht, 'htaccess' => '1'], $sec);
+    $h1 = $deployer->run($hid);
+    check(is_file("$ht/.htaccess") && file_get_contents("$ht/.htaccess.before-lou") === '# mine' && str_contains(implode(' ', $h1['warnings']), '.htaccess.before-lou'), 'host files: a .htaccess that was there is kept');
+    $n = $local->forTarget($local->hashes() ?? [], $targets->get($hid));
+    check(\LouDesktop\Deploy\LocalFiles::changes($n, $targets->manifest($hid)['files']) === ['send' => 0, 'remove' => 0], 'host files: they count as sent');
+    $targets->save($hid, 'folder', 'Apache', ['path' => $ht, 'htaccess' => ''], $sec);
+    $h2 = $deployer->run($hid);
+    check($h2['sent'] === 0 && $h2['removed'] >= 1 && !is_file("$ht/.htaccess") && is_file("$ht/index.html"), 'host files: unticked, only they are removed');
+    $targets->delete($hid, $sec);
 
     // ---------------------------------------------------------------- GitHub Pages (REST Git Data API, faked here)
     throws(static fn () => $targets->save(null, 'github', 'x', ['repo' => 'https://github.com/acme/site', 'token' => 't'], $sec), 'github: the repository is owner/name');
@@ -638,7 +684,7 @@ try {
                 preg_match('/^multipart\/form-data; boundary=(.+)$/', (string) ($headers['Content-Type'] ?? ''), $m);
                 $fields = [];
                 foreach (explode('--' . $m[1], (string) $body) as $part) {
-                    if (preg_match('/name="(\w+)"\r\n\r\n(.*)\r\n$/s', $part, $f)) {
+                    if (preg_match('/name="(\w+)"(?:; filename="\w+"\r\nContent-Type: [^\r]+)?\r\n\r\n(.*)\r\n$/s', $part, $f)) {
                         $fields[$f[1]] = $f[2];
                     }
                 }
@@ -648,7 +694,7 @@ try {
                         return $j(400, "missing $h");
                     }
                 }
-                $this->deployments[] = ['manifest' => $manifest, 'branch' => $fields['branch'] ?? ''];
+                $this->deployments[] = ['manifest' => $manifest, 'branch' => $fields['branch'] ?? '', 'headers' => $fields['_headers'] ?? '', 'redirects' => $fields['_redirects'] ?? ''];
                 return $j(200, ['id' => 'dep']);
             }
             return $j(404, "no $method $path");
@@ -663,7 +709,7 @@ try {
     $cfDeployer = new Deployer($copy, $sec, static fn (array $t, Secrets $s): Transport => Deployer::transport($t, $s, null, '', $cf, $noSleep));
     $c1 = $cfDeployer->run($cid);
     $live = $cf->live();
-    check($cf->project && count($live) === $c1['files'] && str_contains($live['/index.html'] ?? '', '<html'), 'cloudflare: the project is made and the first deployment has every file');
+    check($cf->project && count($live) === $c1['files'] - 1 && !isset($live['/_headers']) && str_contains(end($cf->deployments)['headers'], 'Content-Security-Policy') && str_contains($live['/index.html'] ?? '', '<html'), 'cloudflare: the project is made and the first deployment has every file, and _headers beside them');
     check($cf->deployments[0]['branch'] === '' && $c1['sent'] === $cf->uploads, 'cloudflare: the live branch, and only missing files are uploaded');
     Files::ensureDir("$work/site/assets/extra");
     file_put_contents("$work/site/assets/extra/new.txt", 'cloudflare new');
