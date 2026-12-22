@@ -21,10 +21,25 @@ function when(secs) {
   return d.toLocaleDateString();
 }
 
-// the last folders and the file, so the name of the site file shows even in a narrow window
-function shortPath(path) {
-  const parts = path.split(/[\\/]+/).filter(Boolean);
-  return parts.slice(-3).join(' › ');
+// the full path; when it doesn't fit, the middle goes: the drive and its first folder stay, then as much of the end as fits
+function fitPath(node) {
+  const path = node.dataset.path;
+  const fits = (text) => { node.textContent = text; return node.scrollWidth <= node.clientWidth; };
+  if (fits(path)) return;
+  const head = (path.match(/^(?:[\\/]{2}[^\\/]+[\\/][^\\/]+[\\/]|[a-z]:[\\/](?:[^\\/]+[\\/])?|\/[^/]+\/)/i) || [''])[0];
+  let from = head.length + 1;
+  let to = path.length;
+  while (from < to) {
+    const mid = (from + to) >> 1;
+    if (fits(head + '…' + path.slice(mid))) to = mid; else from = mid + 1;
+  }
+  // not half of an emoji or other character outside the basic plane
+  if (/[\uDC00-\uDFFF]/.test(path[from] || '')) from++;
+  node.textContent = head + '…' + path.slice(from);
+}
+
+function fitPaths() {
+  document.querySelectorAll('#recent .path').forEach(fitPath);
 }
 
 function hue(name) {
@@ -40,9 +55,11 @@ async function showRecent() {
   for (const site of list) {
     const badge = el('span', { className: 'badge', ariaHidden: 'true' }, (site.name.trim()[0] || '?').toUpperCase());
     badge.style.setProperty('--hue', hue(site.name));
+    const path = el('span', { className: 'path' });
+    path.dataset.path = site.path;
     const b = el('button', { type: 'button', title: site.path },
       badge,
-      el('span', { className: 'text' }, el('span', { className: 'name' }, site.name), el('span', { className: 'path' }, shortPath(site.path))),
+      el('span', { className: 'text' }, el('span', { className: 'name' }, site.name), path),
       el('span', { className: 'when' }, site.exists ? when(site.opened) : 'Not found'));
     const li = el('li', {}, b);
     if (site.exists) {
@@ -59,6 +76,7 @@ async function showRecent() {
     ul.append(li);
   }
   document.getElementById('recent-box').hidden = list.length === 0;
+  fitPaths();
 }
 
 // right click (or the menu key) on a recent site: open, show in folder, remove from the list
@@ -106,7 +124,7 @@ function siteMenu(site, from, x, y) {
 
 addEventListener('mousedown', (e) => { if (openMenu && !openMenu.menu.contains(e.target)) closeMenu(false); });
 addEventListener('blur', () => closeMenu(false));
-addEventListener('resize', () => closeMenu(false));
+addEventListener('resize', () => { closeMenu(false); fitPaths(); });
 document.addEventListener('scroll', () => closeMenu(false), true);
 // the webview's own menu (Back, Refresh, Save as, Print) means nothing here; text fields keep theirs
 addEventListener('contextmenu', (e) => { if (!e.target.closest('input, textarea, code, pre')) e.preventDefault(); });

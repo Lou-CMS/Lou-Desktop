@@ -37,7 +37,7 @@ li .badge { flex: none; width: 2.25rem; height: 2.25rem; border-radius: .5rem; d
 @media (prefers-color-scheme: dark) { li .badge { background: hsl(var(--hue) 25% 28%); color: hsl(var(--hue) 70% 88%); } }
 li .text { flex: 1; min-width: 0; }
 li .name { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-li .path { display: block; font-size: .85rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+li .path { display: block; font-size: .85rem; color: var(--muted); overflow: hidden; white-space: nowrap; } /* start.js shortens it in the middle */
 li .when { flex: none; font-size: .85rem; color: var(--muted); }
 li.missing button { cursor: default; opacity: .7; }
 li.missing button:hover { border-color: var(--line); }
