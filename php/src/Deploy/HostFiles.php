@@ -32,7 +32,7 @@ final class HostFiles
     {
         $type = (string) ($target['type'] ?? '');
         if ($type === 'netlify' || $type === 'cloudflare') {
-            $root = (string) @file_get_contents("$buildDir/.htaccess");
+            $root = self::read("$buildDir/.htaccess");
             return array_filter([
                 '_headers' => self::headers($root),
                 '_redirects' => self::redirects($root, $type === 'netlify') . ($type === 'netlify' ? self::notFound($buildDir) : ''),
@@ -46,11 +46,17 @@ final class HostFiles
         // the web root's, one per language folder (its own error pages), and the search index's caching rule
         foreach (['', ...array_map(static fn (string $d): string => basename($d) . '/', glob("$buildDir/*", GLOB_ONLYDIR) ?: []), "$endpoint/search/"] as $dir) {
             if ($dir !== "$endpoint/" && is_file("$buildDir/$dir.htaccess")) {
-                $text = (string) file_get_contents("$buildDir/$dir.htaccess");
+                $text = self::read("$buildDir/$dir.htaccess");
                 $out["$dir.htaccess"] = $dir === '' ? self::withoutPhp($text) : $text;
             }
         }
         return $out;
+    }
+
+    /** With \n line ends: on Windows, Lou's own files may have come with \r\n (a Git checkout), and so has what it builds. */
+    private static function read(string $file): string
+    {
+        return str_replace("\r\n", "\n", is_file($file) ? (string) file_get_contents($file) : '');
     }
 
     /** The web root's .htaccess for a site without PHP: other things on the host may still use it, so it isn't blocked. */

@@ -65,6 +65,17 @@ jobs:
           persist-credentials: false
           submodules: true
 
+      # Git for Windows writes \r\n into text files. These two folders go into the app, and Lou looks for whole lines in
+      # its own .htaccess (the error pages were lost). Only these two: craft.yml's hash names the kept static PHP.
+      - name: Unix line ends in what ships (Windows)
+        if: startsWith(matrix.os, 'windows')
+        run: |
+          git config --global core.autocrlf false
+          git rm -rq --cached php && rm -rf php && git reset -q -- php && git checkout -q -- php
+          git -C lou rm -rfq . && git -C lou reset -q --hard
+          if grep -q $'\r' lou/stubs/.htaccess php/desktop.php; then echo "still \\r\\n"; exit 1; fi
+          git status --short
+
       # ------------------------------------------------------------ static PHP
       # the one built before for this craft.yml, from the static-php pre-release (see the top of this file)
       - name: Get static PHP

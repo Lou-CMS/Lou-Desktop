@@ -478,6 +478,10 @@ try {
     $nfFiles = $for('netlify');
     check(str_starts_with($nfFiles['_headers'], "/*\n  X-Content-Type-Options: nosniff\n") && str_contains($nfFiles['_headers'], "  Content-Security-Policy: default-src 'self'") && !str_contains($nfFiles['_headers'], 'Strict-Transport'), 'netlify: _headers');
     check($nfFiles['_redirects'] === "/old-page /new/ 301!\n/old-page/ /new/ 301!\n/en/* /en/404.html 404\n", 'netlify: _redirects ' . $nfFiles['_redirects']);
+    $lf = (string) file_get_contents("$hf/.htaccess");
+    file_put_contents("$hf/.htaccess", str_replace("\n", "\r\n", str_replace("\r\n", "\n", $lf)));
+    check($for('netlify') === $nfFiles && $for('ftp', ['htaccess' => true]) === $apache, 'host files: the same from a build with Windows line ends');
+    file_put_contents("$hf/.htaccess", $lf);
     check($for('cloudflare')['_redirects'] === "/old-page /new/ 301\n/old-page/ /new/ 301\n", 'cloudflare: _redirects');
     $ht = "$tmp/apache-folder";
     Files::ensureDir($ht);
