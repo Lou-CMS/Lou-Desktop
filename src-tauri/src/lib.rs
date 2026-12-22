@@ -517,8 +517,18 @@ fn close_site(app: &AppHandle, label: &str, w: &WebviewWindow) {
         forget_token(app, &s.secrets_token);
     }
     write_open_sites(app);
+    release_menu(w);
     // closing the last site window quits the app (the start window doesn't come back)
     let _ = w.destroy();
+}
+
+/// Windows: all windows show the one app menu, and Windows destroys a window's menu together with the window, which
+/// takes the menu bar from the windows still open. So a window gives its menu back before it closes.
+fn release_menu(w: &WebviewWindow) {
+    #[cfg(windows)]
+    let _ = w.hide_menu();
+    #[cfg(not(windows))]
+    let _ = w;
 }
 
 fn show_start(app: &AppHandle) {
@@ -538,7 +548,11 @@ fn show_start(app: &AppHandle) {
     // a .lou file or a site zip dropped on the start window opens it (site windows leave drops to the admin, which
     // takes pictures and files that way)
     let drop_app = app.clone();
+    let me = window.clone();
     window.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { .. } = event {
+            release_menu(&me);
+        }
         if let WindowEvent::DragDrop(drop) = event {
             match drop {
                 DragDropEvent::Enter { paths, .. } => {
@@ -1261,6 +1275,32 @@ mod tests {
     fn site_names_make_file_names() {
         assert_eq!(file_name("Example: A/B Ltd."), "Example  A B Ltd");
         assert_eq!(file_name("..."), "My site");
+    }
+
+    /// What release_menu() is for: a menu two windows share dies with the first, unless that one gives it back first.
+    #[cfg(windows)]
+    #[test]
+    fn a_closing_window_takes_its_menu_along() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        // SAFETY: plain hidden windows and a menu made here, all on this thread
+        unsafe {
+            let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+            let window = |menu| {
+                CreateWindowExW(0, class.as_ptr(), class.as_ptr(), WS_OVERLAPPEDWINDOW, 0, 0, 300, 200, std::ptr::null_mut(), menu, std::ptr::null_mut(), std::ptr::null())
+            };
+            for give_back in [true, false] {
+                let menu = CreateMenu();
+                AppendMenuW(menu, MF_STRING, 1, class.as_ptr());
+                let (first, second) = (window(menu), window(menu));
+                assert!(!first.is_null() && !second.is_null());
+                if give_back {
+                    SetMenu(first, std::ptr::null_mut());
+                }
+                DestroyWindow(first);
+                assert_eq!(IsMenu(menu) != 0, give_back);
+                DestroyWindow(second);
+            }
+        }
     }
 
     #[test]
