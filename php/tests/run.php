@@ -1385,6 +1385,8 @@ try {
     preg_match('/^version = "(.+)"/m', (string) file_get_contents(dirname(__DIR__, 2) . '/src-tauri/Cargo.toml'), $cv);
     $pubkey = (string) $conf['plugins']['updater']['pubkey'];
     check($conf['version'] === ($cv[1] ?? '') && ($pubkey === '' || str_starts_with((string) base64_decode($pubkey), 'untrusted comment: minisign public key: ')), 'release: one version in tauri.conf.json and Cargo.toml; the updater key is a minisign public key (or not set yet)');
+    $mime = (string) @file_get_contents(dirname(__DIR__, 2) . '/src-tauri/' . ($conf['bundle']['linux']['deb']['files']['/usr/share/mime/packages/lou-desktop.xml'] ?? '-'));
+    check(str_contains($mime, 'type="' . $conf['bundle']['fileAssociations'][0]['mimeType'] . '"') && str_contains($mime, 'pattern="*.lou"'), 'the .deb tells Linux what a .lou file is, so a double click opens it');
     require_once dirname(__DIR__) . '/UpdaterKey.php';
     $uk = UpdaterKey::generate('test password 123');
     $opened = UpdaterKey::open($uk['private'], 'test password 123');

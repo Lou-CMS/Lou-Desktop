@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- .lou is a zip with a site in it: without this, Linux desktops see just a zip and open it in the archive manager -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-lou-site">
+    <comment>Lou site</comment>
+    <comment xml:lang="hu">Lou webhely</comment>
+    <sub-class-of type="application/zip"/>
+    <icon name="lou-desktop"/>
+    <glob pattern="*.lou" weight="80"/>
+  </mime-type>
+</mime-info>
