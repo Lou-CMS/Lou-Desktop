@@ -312,6 +312,19 @@ try {
     throws(static fn () => $watch->run($fid), 'deploy: cancelled while sending');
     check($n === 4 && count($targets->manifest($fid)['files'] ?? []) === 4 && $targets->manifest($fid)['complete'] === false, 'deploy: it stops before the next file and remembers the four that arrived');
     check($deployer->run($fid)['sent'] === $r1['files'] - 4, 'deploy: the next publish carries on after a cancel');
+    // Publish changes (x): the working copy's own build compared with what the target got
+    (new \Lou\Build\Builder($copy->app()))->build();
+    $local = new \LouDesktop\Deploy\LocalFiles($copy->app());
+    $count = static fn (): array => \LouDesktop\Deploy\LocalFiles::changes($local->hashes() ?? [], $targets->manifest($fid)['files'] ?? []);
+    check($count() === ['send' => 0, 'remove' => 0], 'deploy: nothing to publish right after a publish ' . json_encode($count()));
+    file_put_contents("$work/site/assets/count.txt", 'one more');
+    check($count()['send'] === 0, 'deploy: a file counts once the site is built');
+    (new \Lou\Build\Builder($copy->app()))->build();
+    $c = $count();
+    check($c['send'] >= 1 && $deployer->run($fid)['sent'] === $c['send'], 'deploy: the number is what the next publish sends');
+    unlink("$work/site/assets/count.txt");
+    (new \Lou\Build\Builder($copy->app()))->build();
+    check($count()['remove'] === 1 && $deployer->run($fid)['removed'] === 1, 'deploy: removed files count too');
     // someone deleted a file there: Lou doesn't see it, "Send everything again" puts it back and still removes old files
     unlink("$out/index.html");
     check($deployer->run($fid)['sent'] === 0 && !is_file("$out/index.html"), 'deploy: a file deleted at the target is not noticed');
