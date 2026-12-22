@@ -65,7 +65,12 @@ function newTab(e) {
 addEventListener('click', newTab);
 addEventListener('auxclick', newTab);"#;
 
-/// The menu item a page asked for with SHORTCUTS_JS, if this is such a request.
+/// "Are you sure?" in site windows. The dialog plugin replaces window.confirm with one that answers later (a promise,
+/// which counts as yes), and without it macOS has none at all, so deleting, restoring and the like went ahead without
+/// asking. This one says no at first and shows a dialog in the page; OK then repeats the click or the submit, which
+/// gets a yes. The setter ignores the plugin's version, whichever script runs first.
+const CONFIRM_JS: &str = include_str!("confirm.js");
+
 /// Browse… buttons on Lou Desktop's own admin screens (the Publish targets' folder and zip fields) open the system's
 /// file dialog: the page opens /_lou-desktop-pick/<folder|zip>/<field id>, the new-window handler shows the dialog and
 /// writes the chosen path into that field. Site windows get no other way to reach the app.
@@ -111,6 +116,7 @@ fn pick_into(app: &AppHandle, label: &str, kind: &str, field: &str) {
     });
 }
 
+/// The menu item a page asked for with SHORTCUTS_JS, if this is such a request.
 fn menu_request(u: &tauri::Url) -> Option<&'static str> {
     let id = u.path().strip_prefix(MENU_PATH)?;
     MENU_KEYS.iter().copied().find(|k| *k == id)
@@ -366,6 +372,7 @@ fn open_window(app: &AppHandle, file: &Path) -> Result<(), String> {
         })
         .inner_size(1280.0, 860.0)
         .min_inner_size(720.0, 480.0)
+        .initialization_script(CONFIRM_JS)
         .initialization_script(PICK_JS);
     #[cfg(windows)]
     let window = window.initialization_script(SHORTCUTS_JS);
