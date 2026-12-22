@@ -8,6 +8,7 @@ use Lou\Http\Response;
 use Lou\Plugin\AdminContext;
 use LouDesktop\Deploy\DeployException;
 use LouDesktop\Deploy\Launcher;
+use LouDesktop\Deploy\LocalFiles;
 use LouDesktop\Deploy\Status;
 use LouDesktop\Deploy\Targets;
 use LouDesktop\Secrets;
@@ -23,13 +24,16 @@ final class AdminPages
     {
         $work = $this->work();
         $targets = new Targets($work);
-        $list = [];
-        foreach ($targets->all() as $id => $t) {
-            $list[] = $t + ['manifest' => $targets->manifest($id), 'kind' => Targets::TYPES[$t['type']]['label']];
-        }
         $app = $this->a->app();
+        $all = $targets->all();
+        $files = $all === [] ? null : (new LocalFiles($app))->hashes();
+        $list = [];
+        foreach ($all as $id => $t) {
+            $manifest = $targets->manifest($id);
+            $list[] = $t + ['manifest' => $manifest, 'changes' => $files === null ? null : array_sum(LocalFiles::changes($files, $manifest['files'] ?? []))];
+        }
         return $this->a->page($this->a->tr('Publish to the web'), 'publish', [
-            'targets' => $list, 'types' => Targets::TYPES, 'status' => (new Status($work))->read(),
+            'targets' => $list, 'status' => (new Status($work))->read(),
             'baseUrl' => (string) ($app->config['base_url'] ?? ''), 'baseUrlReal' => $app->baseUrlConfigured(),
         ]);
     }
@@ -90,7 +94,7 @@ final class AdminPages
         }
         try {
             if ($this->a->req->input('all') === '1' && !(new Status($this->work()))->running()) {
-                (new Targets($this->work()))->resend($id);   // "Send everything again"
+                (new Targets($this->work()))->resend($id);   // "Publish everything"
             }
             Launcher::start($this->work(), $id);
         } catch (DeployException $e) {

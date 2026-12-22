@@ -1,0 +1,34 @@
+/* Lou Desktop's Publish pages, on top of Lou's admin.css (its colours, so dark mode and accents work). Served by router.php. */
+.pub-address{display:flex;align-items:center;gap:.5rem;margin:-.5rem 0 1.5rem;color:var(--muted)}
+.pub-address svg,.pub-icon svg,.pub-kind svg,.pub-more svg{display:block;flex:none}
+.pub-list{display:grid;gap:.75rem;margin:0 0 1.75rem;padding:0;list-style:none}
+.pub-card{display:flex;flex-wrap:wrap;align-items:center;gap:1rem;padding:1.1rem 1.25rem}
+.pub-icon{display:flex;align-items:center;justify-content:center;flex:none;width:2.5rem;height:2.5rem;border-radius:.5rem;background:var(--btn-hover);color:var(--accent)}
+.pub-text{flex:1 1 16rem;min-width:0;display:grid;gap:.15rem;color:var(--muted)}
+.pub-text p{margin:0;overflow-wrap:anywhere}
+.pub-text small{font-size:13px}
+.pub-name{display:flex;flex-wrap:wrap;align-items:center;gap:.2rem .6rem}
+.pub-name h2{margin:0;font-size:1rem;font-weight:600;color:var(--ink);overflow-wrap:anywhere}
+.pub-badge{background:var(--btn-hover);color:var(--accent)}
+.pub-actions{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}
+.pub-more{position:relative}
+.pub-more>summary{list-style:none;padding-inline:.55rem;border-color:var(--line);background:var(--card);color:var(--muted)}
+.pub-more>summary::-webkit-details-marker{display:none}
+.pub-more>summary:hover{background:var(--btn-hover)}
+.pub-more[open]>summary::before{content:"";position:fixed;inset:0;z-index:20;cursor:default} /* a click anywhere else closes the menu */
+.pub-menu{position:absolute;right:0;top:calc(100% + .3rem);z-index:21;min-width:11rem;padding:.3rem;background:var(--card);border:1px solid var(--line);border-radius:var(--radius);box-shadow:0 6px 20px var(--backdrop)}
+.pub-menu :is(a,button){display:block;box-sizing:border-box;width:100%;padding:.45rem .7rem;border:0;border-radius:calc(var(--radius) - .1rem);background:none;color:var(--ink);font:inherit;text-align:left;text-decoration:none;cursor:pointer}
+.pub-menu :is(a,button):hover{background:var(--btn-hover)}
+.pub-menu :is(a,button):focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.pub-menu button:disabled{opacity:.55;cursor:not-allowed}
+.pub-menu .link-danger{color:var(--err)}
+.pub-kinds{display:grid;grid-template-columns:repeat(auto-fill,minmax(13.5rem,1fr));gap:.6rem;margin:.6rem 0 0;padding:0;list-style:none}
+.pub-kind{display:flex;align-items:center;gap:.75rem;height:100%;box-sizing:border-box;padding:.75rem .9rem;color:var(--ink);text-decoration:none}
+.pub-kind:hover{border-color:var(--accent);background:var(--row-hover)}
+.pub-kind svg{color:var(--accent)}
+.pub-kind strong{display:block;font-weight:500}
+.pub-kind small{font-size:13px;color:var(--muted)}
+.pub-title{display:flex;align-items:center;gap:.75rem}
+.pub-form{max-width:55rem}
+.pub-result>:last-child{margin-bottom:0}
+@media(max-width:40rem){.pub-actions{width:100%}.pub-menu{right:auto;left:0}}

@@ -20,7 +20,8 @@ files to any web host.
 - Publish to a folder, a zip file, FTP/FTPS, SFTP, GitHub Pages, GitLab Pages, Netlify or Cloudflare Pages. Only
   changed files are sent. Passwords and tokens are kept in the system's keychain, never in the site.
   A progress bar shows building and sending from the start, and Cancel stops it; the next try sends the rest.
-  Send everything again is there for when files on the server were changed or deleted by other means.
+  The Publish page says how many files changed for each place; Publish everything is there for when files on the server
+  were changed or deleted by other means.
 - Lou Desktop updates itself from its signed GitHub releases (installer and AppImage); the portable zip and Scoop
   update the Scoop way.
 - Windows x64 (installer or portable zip, Scoop), macOS Apple silicon and Intel, Linux x64 (AppImage or .deb).

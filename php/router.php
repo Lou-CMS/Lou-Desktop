@@ -52,6 +52,14 @@ if ($path === Gate::MCP_PATH) {
     return true;
 }
 
+if ($path === '/_lou-desktop/publish.css') {
+    // the Publish pages' stylesheet: the app's own file, the same for every site
+    header('Content-Type: text/css; charset=utf-8');
+    header('Cache-Control: no-cache');
+    readfile(__DIR__ . '/plugins/publish/publish.css');
+    return true;
+}
+
 $deny = $gate->check((string) ($_SERVER['HTTP_HOST'] ?? ''), $path, $_GET, $_COOKIE);
 if ($deny !== null) {
     http_response_code($deny['status']);

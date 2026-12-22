@@ -325,7 +325,7 @@ try {
     unlink("$work/site/assets/count.txt");
     (new \Lou\Build\Builder($copy->app()))->build();
     check($count()['remove'] === 1 && $deployer->run($fid)['removed'] === 1, 'deploy: removed files count too');
-    // someone deleted a file there: Lou doesn't see it, "Send everything again" puts it back and still removes old files
+    // someone deleted a file there: Lou doesn't see it, "Publish everything" puts it back and still removes old files
     unlink("$out/index.html");
     check($deployer->run($fid)['sent'] === 0 && !is_file("$out/index.html"), 'deploy: a file deleted at the target is not noticed');
     $files = $targets->manifest($fid)['files'];
@@ -1141,13 +1141,20 @@ try {
     $progress = $http('GET', "$admin?r=publish-status", $cookie());
     check($progress['status'] === 200 && str_contains($progress['body'], 'Published to Web'), 'publish: the status page says how it went');
     unlink("$webOut/index.html");
-    check(str_contains($http('GET', "$admin?r=publish", $cookie())['body'], 'Send everything again'), 'publish: the button is there after the first publish');
+    check(str_contains($http('GET', "$admin?r=publish", $cookie())['body'], 'Publish everything'), 'publish: the button is there after the first publish');
+    $body = $http('GET', "$admin?r=publish", $cookie())['body'];
+    check(str_contains($body, 'Up to date') && str_contains($body, 'Publish changes (0)</button>'), 'publish: nothing to send right after a publish');
+    (new \LouDesktop\Deploy\Targets($work))->saveManifest($tid, array_slice((new \LouDesktop\Deploy\Targets($work))->manifest($tid)['files'], 1), true);
+    $body = $http('GET', "$admin?r=publish", $cookie())['body'];
+    check(str_contains($body, '1 change<') && str_contains($body, 'Publish changes (1)'), 'publish: the button says how many files changed');
+    $css = $http('GET', '/_lou-desktop/publish.css', $cookie());
+    check($css['status'] === 200 && str_contains($css['body'], '.pub-card'), 'publish: its stylesheet is served');
     $http('POST', "$admin?r=publish-run", $cookie() + $origin, "_csrf=$csrfTok&id=$tid&all=1");
     for ($i = 0, $state = ''; $i < 300 && !in_array($state, ['done', 'failed', 'stopped'], true); $i++) {
         usleep(100_000);
         $state = (string) ((new \LouDesktop\Deploy\Status($work))->read()['state'] ?? '');
     }
-    check($state === 'done' && is_file("$webOut/index.html"), 'publish: Send everything again puts back a deleted file');
+    check($state === 'done' && is_file("$webOut/index.html"), 'publish: Publish everything puts back a deleted file');
     $st = new \LouDesktop\Deploy\Status($work);
     $st->lock();
     foreach ([[['step' => 'start'], '0%', 'Building the site'], [['step' => 'build', 'done' => 5, 'total' => 10], '25%', '5 of 10 pages'], [['step' => 'send', 'done' => 5, 'total' => 10, 'name' => 'Web'], '75%', 'Sending to Web: 5 of 10']] as [$s, $pc, $label]) {

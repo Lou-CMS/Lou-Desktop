@@ -2,11 +2,12 @@
 /** Add or change a publish target. Secret fields are never shown back: leaving one empty keeps the saved one. */
 $value = static fn (string $f): string => (string) ($input[$f] ?? ($target['settings'][$f] ?? ''));
 ?>
+<link rel="stylesheet" href="/_lou-desktop/publish.css">
 <div class="page-head">
-  <h1><?= $target ? $t('Change {name}', ['name' => $target['name']]) : $t($def['label']) ?></h1>
+  <h1 class="pub-title"><span class="pub-icon"><?= \LouLocal\Publish\Kinds::icon(\LouLocal\Publish\Kinds::ALL[$type][2] ?? 'server') ?></span> <?= $target ? $t('Change {name}', ['name' => $target['name']]) : $t($def['label']) ?></h1>
 </div>
 <?php if ($error): ?><div class="alert alert-error"><?= $e($error) ?></div><?php endif ?>
-<form method="post" action="<?= $self ?>?r=publish-target" class="stack">
+<form method="post" action="<?= $self ?>?r=publish-target" class="card stack pub-form">
   <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
   <input type="hidden" name="id" value="<?= $e((string) ($target['id'] ?? '')) ?>">
   <input type="hidden" name="type" value="<?= $e($type) ?>">

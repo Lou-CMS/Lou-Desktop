@@ -8,6 +8,7 @@ $done = (int) ($status['done'] ?? 0);
 $percent = $sending ? 50 + intdiv(50 * $done, max(1, $total)) : intdiv(50 * $done, max(1, $total));
 ?>
 <?php if ($state === 'running'): ?><meta http-equiv="refresh" content="1"><?php endif ?>
+<link rel="stylesheet" href="/_lou-desktop/publish.css">
 <div class="page-head">
   <h1><?= $t('Publishing') ?></h1>
   <div class="page-actions"><a class="btn" href="<?= $self ?>?r=publish"><?= $t('Back to Publish') ?></a></div>
@@ -29,9 +30,11 @@ $percent = $sending ? 50 + intdiv(50 * $done, max(1, $total)) : intdiv(50 * $don
   </section>
   <p class="muted"><?= $t('You can keep editing meanwhile. Changes you publish now go out next time.') ?></p>
 <?php elseif ($state === 'done'): ?>
+<section class="card wide pub-result">
   <p><strong><?= $t('Published to {name}.', ['name' => (string) $status['name']]) ?></strong>
   <?= $t('{sent} files sent, {removed} removed, {unchanged} unchanged.', ['sent' => (int) $status['sent'], 'removed' => (int) $status['removed'], 'unchanged' => (int) $status['unchanged']]) ?></p>
   <?php foreach ((array) ($status['warnings'] ?? []) as $w): ?><div class="alert"><?= $e((string) $w) ?></div><?php endforeach ?>
+</section>
 <?php elseif ($state === 'failed'): ?>
   <div class="alert alert-error"><strong><?= $t('Publishing did not finish.') ?></strong> <?= $e((string) ($status['error'] ?? '')) ?></div>
   <p class="muted"><?= $t('What did arrive is remembered: the next try sends the rest.') ?></p>
