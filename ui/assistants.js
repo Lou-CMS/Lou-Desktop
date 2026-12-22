@@ -20,7 +20,9 @@ function copyButton(button, text) {
 
 function showClaude(claude, error) {
   const add = $('claude-add');
+  const addon = $('claude-addon');
   add.hidden = true;
+  addon.hidden = $('claude-addon-text').hidden = !(claude && claude.installed && !claude.connected);
   if (error) {
     $('claude-state').textContent = '';
     $('claude-text').textContent = error;
@@ -60,6 +62,19 @@ $('claude-add').addEventListener('click', async () => {
     showClaude(null, String(e));
   } finally {
     add.disabled = false;
+  }
+});
+
+$('claude-addon').addEventListener('click', async () => {
+  const addon = $('claude-addon');
+  addon.disabled = true;
+  try {
+    await invoke('claude_addon');
+    $('claude-text').textContent = 'Claude Desktop now asks whether to install Lou Desktop. Choose Install there, then ask Claude in a chat to work on your site.';
+  } catch (e) {
+    $('claude-text').textContent = String(e);
+  } finally {
+    addon.disabled = false;
   }
 });
 

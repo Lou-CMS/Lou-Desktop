@@ -138,13 +138,16 @@ try {
                 'core-check'  => $updates->check(),
                 'core-update' => $updates->update(),
             });
+        case 'addon':
+            \LouDesktop\Mcp\Addon::write($arg(1), $arg(2), $arg(3));
+            out(['ok' => true, 'file' => $arg(3)]);
         case 'check':
             $want = ['pdo_sqlite', 'gd', 'curl', 'mbstring', 'zip', 'dom', 'openssl', 'sodium', 'ftp', 'exif', 'iconv', 'fileinfo'];
             $missing = array_values(array_filter($want, static fn (string $e): bool => !extension_loaded($e)));
             out(['ok' => $missing === [] && function_exists('imagewebp'), 'php' => PHP_VERSION, 'os' => PHP_OS_FAMILY,
                 'missing' => $missing, 'webp' => function_exists('imagewebp'), 'extensions' => get_loaded_extensions()]);
         default:
-            out(['ok' => false, 'error' => 'Usage: php desktop.php open|import|save|save-as|copy|export|new|info|deploy|core|core-check|core-update|check|mcp …']);
+            out(['ok' => false, 'error' => 'Usage: php desktop.php open|import|save|save-as|copy|export|new|info|deploy|core|core-check|core-update|addon|check|mcp …']);
     }
 } catch (\Throwable $e) {
     out(['ok' => false, 'error' => $e->getMessage()]);

@@ -621,7 +621,12 @@ fn show_assistants(app: &AppHandle) {
     }
 }
 
+/// The program for others to start. An AppImage runs from a mount that is gone when the app closes: its own file then.
 fn this_program() -> Result<PathBuf, String> {
+    #[cfg(target_os = "linux")]
+    if let Some(f) = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|f| f.is_file()) {
+        return Ok(f);
+    }
     std::env::current_exe().map(php::plain).map_err(|e| e.to_string())
 }
 
@@ -643,6 +648,17 @@ fn assistant_info() -> Result<Value, String> {
 fn claude_connect() -> Result<(), String> {
     let file = mcp::claude_config().ok_or("Claude Desktop isn't installed for this user.")?;
     mcp::connect_claude(&file, &this_program()?)
+}
+
+/// The same connection as an add-on (.mcpb): made for this program's path, then opened, so Claude Desktop asks to install it.
+#[tauri::command]
+async fn claude_addon(app: AppHandle) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let file = app.path().app_data_dir().map_err(|e| e.to_string())?.join("Lou Desktop.mcpb");
+    let version = app.package_info().version.to_string();
+    php(&app)?.run(&[OsStr::new("addon"), this_program()?.as_os_str(), OsStr::new(&version), file.as_os_str()])?;
+    app.opener().open_path(file.to_string_lossy(), None::<&str>)
+        .map_err(|_| format!("The add-on is ready, but Claude Desktop did not open it. In Claude Desktop, open Settings → Extensions and drop this file there: {}", file.display()))
 }
 
 /// What can be dropped on the start window: a site file, a site folder, or a zip to import.
@@ -1235,7 +1251,7 @@ fn run(context: tauri::Context<tauri::Wry>) {
         .manage(Secrets(secrets::Broker::start(Box::new(secrets::Keychain)).ok()))
         .invoke_handler(tauri::generate_handler![
             recent_sites, opening_sites, open_dialog, new_dialog, open_recent, core_status, core_check, core_update, app_status, app_check, app_update, open_releases,
-            assistant_info, claude_connect, forget_recent, show_recent
+            assistant_info, claude_connect, claude_addon, forget_recent, show_recent
         ])
         .setup(|app| {
             let handle = app.handle().clone();

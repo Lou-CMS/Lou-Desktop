@@ -1,6 +1,6 @@
 [package]
 name = "lou-desktop"
-version = "0.1.6"
+version = "0.1.7"
 description = "Lou Desktop: edit a Lou site on your computer and publish it as static files"
 authors = ["Bence Fodor (https://fodi.be)"]
 license = "MIT"

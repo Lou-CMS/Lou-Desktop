@@ -1308,6 +1308,14 @@ try {
     $last = json_decode((string) end($lines), true);
     check(count($lines) === 2 && ($last['id'] ?? null) === 2 && str_contains($text($last), 'base_url'), 'mcp: desktop.php mcp answers over stdio ' . substr(implode(' ', $lines), 0, 300) . (string) @file_get_contents("$tmp/mcp.log"));
 
+    \LouDesktop\Mcp\Addon::write('C:\\Program Files\\Lou Desktop\\lou-desktop.exe', '1.2.3', "$tmp/addon dir/Lou Desktop.mcpb");
+    $z = new ZipArchive();
+    $z->open("$tmp/addon dir/Lou Desktop.mcpb");
+    $man = json_decode((string) $z->getFromName('manifest.json'), true);
+    check($z->numFiles === 3 && $man['version'] === '1.2.3' && $z->locateName($man['server']['entry_point']) !== false && $z->locateName($man['icon']) !== false
+        && $man['server']['mcp_config']['args'][1] === 'C:\\Program Files\\Lou Desktop\\lou-desktop.exe', 'mcp: the add-on for Claude Desktop starts this program');
+    $z->close();
+
     proc_terminate($proc);
     proc_close($proc);
 
