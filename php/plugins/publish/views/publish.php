@@ -50,6 +50,15 @@ $running = ($status['state'] ?? '') === 'running';
           <button class="btn btn-primary" type="submit"<?= $running ? ' disabled' : '' ?>><?= $t('Publish') ?></button>
         </form>
         <a class="btn" href="<?= $self ?>?r=publish-target&amp;id=<?= $e($tg['id']) ?>"><?= $t('Change') ?></a>
+        <?php // a zip is always whole, and Netlify and Cloudflare say themselves which files they lack
+        if ($tg['manifest'] !== null && !in_array($tg['type'], ['zip', 'netlify', 'cloudflare'], true)): ?>
+        <form method="post" action="<?= $self ?>?r=publish-run" class="inline">
+          <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
+          <input type="hidden" name="id" value="<?= $e($tg['id']) ?>">
+          <input type="hidden" name="all" value="1">
+          <button class="btn btn-link" type="submit" title="<?= $t('Lou sends only what changed since the last time. Use this when files were changed or deleted there by other means.') ?>"<?= $running ? ' disabled' : '' ?>><?= $t('Send everything again') ?></button>
+        </form>
+        <?php endif ?>
         <form method="post" action="<?= $self ?>?r=publish-target-delete" class="inline" data-confirm="<?= $t('Remove {name} from this list? Nothing is deleted where it published to.', ['name' => $tg['name']]) ?>">
           <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
           <input type="hidden" name="id" value="<?= $e($tg['id']) ?>">

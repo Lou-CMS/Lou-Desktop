@@ -144,6 +144,11 @@ final class Targets
         if ($problem !== null) {
             throw new DeployException($problem);
         }
+        // another server, folder or project holds nothing of this site yet: what was sent to the old one doesn't count
+        $place = static fn (array $s): array => array_diff_key($s, self::KEPT, ['secure' => true]);
+        if (isset($all[$id]) && $place($all[$id]['settings']) != $place($settings)) {
+            @unlink($this->manifestFile($id));
+        }
         $name = trim($name) !== '' ? trim($name) : self::TYPES[$type]['label'];
         $all[$id] = ['id' => $id, 'type' => $type, 'name' => mb_substr($name, 0, 80), 'settings' => $settings];
         $this->write($all);
@@ -183,6 +188,18 @@ final class Targets
         $file = $this->manifestFile($id);
         $m = is_file($file) ? json_decode((string) file_get_contents($file), true) : null;
         return is_array($m) && is_array($m['files'] ?? null) ? $m : null;
+    }
+
+    /**
+     * Forget what the files at the target hold, but not which files they are: the next deploy sends every file again
+     * and still removes the ones the site no longer has. For when someone changed files on the server.
+     */
+    public function resend(string $id): void
+    {
+        $m = $this->manifest($id);
+        if ($m !== null) {
+            $this->saveManifest($id, array_map(static fn (): string => '', $m['files']), false);
+        }
     }
 
     /** @param array<string, string> $files */

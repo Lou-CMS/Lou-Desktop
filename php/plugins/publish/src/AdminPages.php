@@ -89,6 +89,9 @@ final class AdminPages
             return $this->a->done('publish', $this->a->tr('That target no longer exists.'));
         }
         try {
+            if ($this->a->req->input('all') === '1' && !(new Status($this->work()))->running()) {
+                (new Targets($this->work()))->resend($id);   // "Send everything again"
+            }
             Launcher::start($this->work(), $id);
         } catch (DeployException $e) {
             return $this->a->done('publish', $e->getMessage());

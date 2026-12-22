@@ -312,6 +312,23 @@ try {
     throws(static fn () => $watch->run($fid), 'deploy: cancelled while sending');
     check($n === 4 && count($targets->manifest($fid)['files'] ?? []) === 4 && $targets->manifest($fid)['complete'] === false, 'deploy: it stops before the next file and remembers the four that arrived');
     check($deployer->run($fid)['sent'] === $r1['files'] - 4, 'deploy: the next publish carries on after a cancel');
+    // someone deleted a file there: Lou doesn't see it, "Send everything again" puts it back and still removes old files
+    unlink("$out/index.html");
+    check($deployer->run($fid)['sent'] === 0 && !is_file("$out/index.html"), 'deploy: a file deleted at the target is not noticed');
+    $files = $targets->manifest($fid)['files'];
+    file_put_contents("$out/old.txt", 'from an earlier version of the site');
+    $targets->saveManifest($fid, $files + ['old.txt' => 'x'], true);
+    $targets->resend($fid);
+    $ra = $deployer->run($fid);
+    check($ra['sent'] === $ra['files'] && $ra['removed'] === 1 && is_file("$out/index.html") && !is_file("$out/old.txt") && is_file("$out/mine.txt"), 'deploy: send everything again');
+    // another folder holds nothing yet; a new name changes nothing
+    $targets->save($fid, 'folder', 'Renamed', ['path' => $out], $sec);
+    check($targets->manifest($fid) !== null, 'deploy: renaming a target keeps what was sent');
+    Files::ensureDir("$tmp/elsewhere");
+    $targets->save($fid, 'folder', 'My folder', ['path' => "$tmp/elsewhere"], $sec);
+    check($targets->manifest($fid) === null && $deployer->run($fid)['sent'] === $ra['files'] && is_file("$tmp/elsewhere/index.html"), 'deploy: a target moved to another folder gets everything');
+    $targets->save($fid, 'folder', 'My folder', ['path' => $out], $sec);
+    $deployer->run($fid);
     // zip
     $zid = $targets->save(null, 'zip', '', ['path' => "$tmp/site-export.zip"], $sec);
     $rz = $deployer->run($zid);
@@ -1110,6 +1127,14 @@ try {
     check($state === 'done' && is_file("$webOut/index.html"), 'publish: the background publish finishes ' . json_encode((new \LouDesktop\Deploy\Status($work))->read()));
     $progress = $http('GET', "$admin?r=publish-status", $cookie());
     check($progress['status'] === 200 && str_contains($progress['body'], 'Published to Web'), 'publish: the status page says how it went');
+    unlink("$webOut/index.html");
+    check(str_contains($http('GET', "$admin?r=publish", $cookie())['body'], 'Send everything again'), 'publish: the button is there after the first publish');
+    $http('POST', "$admin?r=publish-run", $cookie() + $origin, "_csrf=$csrfTok&id=$tid&all=1");
+    for ($i = 0, $state = ''; $i < 300 && !in_array($state, ['done', 'failed', 'stopped'], true); $i++) {
+        usleep(100_000);
+        $state = (string) ((new \LouDesktop\Deploy\Status($work))->read()['state'] ?? '');
+    }
+    check($state === 'done' && is_file("$webOut/index.html"), 'publish: Send everything again puts back a deleted file');
     $st = new \LouDesktop\Deploy\Status($work);
     $st->lock();
     foreach ([[['step' => 'start'], '0%', 'Building the site'], [['step' => 'build', 'done' => 5, 'total' => 10], '25%', '5 of 10 pages'], [['step' => 'send', 'done' => 5, 'total' => 10, 'name' => 'Web'], '75%', 'Sending to Web: 5 of 10']] as [$s, $pc, $label]) {
