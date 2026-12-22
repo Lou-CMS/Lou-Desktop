@@ -132,6 +132,8 @@ struct Site {
     secrets_token: Option<String>,
     /// the local site for the person's own browser (with the view key: the site, never the admin)
     browser_url: String,
+    /// the admin's path on the window's server
+    admin: String,
     /// for assistants (open-sites.json, mcp.rs): the site's id, its server's port and MCP key, when it was last in front
     id: String,
     port: u16,
@@ -395,6 +397,7 @@ fn open_window(app: &AppHandle, file: &Path) -> Result<(), String> {
         server,
         name: name.clone(),
         secrets_token: token,
+        admin: admin.clone(),
         browser_url: format!("http://127.0.0.1:{port}/?lou-desktop-view={view_key}"),
         id: opened["id"].as_str().unwrap_or_default().to_string(),
         port,
@@ -995,6 +998,7 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &MenuItem::with_id(app, "save-as", "Save as…", true, Some("CmdOrCtrl+Shift+S"))?,
             &MenuItem::with_id(app, "save-folder", "Save as folder…", true, None::<&str>)?,
             &MenuItem::with_id(app, "export", "Export website as zip…", true, Some("CmdOrCtrl+E"))?,
+            &MenuItem::with_id(app, "keep-history", "Keep history with the site…", true, None::<&str>)?,
             &PredefinedMenuItem::separator(app)?,
             // own items, not the predefined ones: those are not available on Linux
             &MenuItem::with_id(app, "close", "Close window", true, Some("CmdOrCtrl+W"))?,
@@ -1105,6 +1109,17 @@ fn on_menu_from(app: &AppHandle, id: &str, from: Option<&str>) {
                     let _ = app.opener().open_url(u, None::<&str>);
                 }
                 None => error(app, "No site in front", "Open a site first, then use this from its window."),
+            }
+        }
+        "keep-history" => {
+            let label = site();
+            let admin = label.as_ref().and_then(|l| app.state::<Sites>().open.lock().unwrap().get(l).map(|s| s.admin.clone()));
+            match (label.and_then(|l| app.get_webview_window(&l)), admin) {
+                (Some(w), Some(a)) => {
+                    // from the page, not navigate(): a form with unsaved text still asks first
+                    let _ = w.eval(format!("location.href={}", serde_json::json!(format!("{a}?r=keep-history"))));
+                }
+                _ => error(app, "No site in front", "Open a site first, then use this from its window."),
             }
         }
         "quit" => app.exit(0),

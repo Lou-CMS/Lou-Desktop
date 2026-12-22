@@ -12,6 +12,8 @@ use LouDesktop\Deploy\LocalFiles;
 use LouDesktop\Deploy\Status;
 use LouDesktop\Deploy\Targets;
 use LouDesktop\Secrets;
+use LouDesktop\SiteHistory;
+use LouDesktop\SiteState;
 
 /** Publish: the targets of this site, publishing to one, and how it went. */
 final class AdminPages
@@ -119,6 +121,21 @@ final class AdminPages
     {
         $status = new Status($this->work());
         return $this->a->page($this->a->tr('Publishing'), 'status', ['status' => $status->read(), 'stopping' => $status->cancelled()]);
+    }
+
+    /** File → Keep history with the site… */
+    public function rGetKeepHistory(): Response
+    {
+        return $this->a->page($this->a->tr('Keep history with the site'), 'keep-history', [
+            'on' => SiteState::load($this->work())->keepHistory, 'size' => (new SiteHistory($this->work()))->size(),
+        ]);
+    }
+
+    public function rPostKeepHistory(): Response
+    {
+        $on = $this->a->req->input('on') === '1';
+        SiteState::keepHistory($this->work(), $on);
+        return $this->a->done('keep-history', $on ? $this->a->tr('The history goes with the site from the next save.') : $this->a->tr('The history stays on this computer. The next save takes it out of the site\'s file.'));
     }
 
     private function work(): string

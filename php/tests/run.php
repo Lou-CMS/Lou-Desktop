@@ -325,6 +325,36 @@ try {
     unlink("$work/site/assets/count.txt");
     (new \Lou\Build\Builder($copy->app()))->build();
     check($count()['remove'] === 1 && $deployer->run($fid)['removed'] === 1, 'deploy: removed files count too');
+    // "Keep history with the site"
+    $hid = '20261222-120000-0000aa';
+    Files::ensureDir("$work/var/history/$hid/before/content");
+    file_put_contents("$work/var/history/$hid/before/content/x.json", '{"v":1}');
+    file_put_contents("$work/var/history/$hid/entry.json", json_encode(['id' => $hid, 'at' => gmdate('c'), 'by' => 'desktop', 'submissions' => [], 'files' => ['content/x.json' => 'deleted']]));
+    $history = new \LouDesktop\SiteHistory($work);
+    $history->gather();
+    check(!is_dir("$work/.lou/history"), 'history: stays out of the site by default');
+    $idBefore = SiteState::load($work)->id;
+    SiteState::keepHistory($work, true);
+    $history->gather();
+    SiteFile::save($work, "$tmp/with-history.lou");
+    check(SiteState::load($work)->id === $idBefore && is_file("$work/.lou/history/$hid/before/content/x.json"), 'history: with the switch on it goes into .lou/');
+    SiteFile::open("$tmp/with-history.lou", "$tmp/hist2");
+    // an entry that names a file outside the site, as a made-up .lou file could
+    $bad = '20261222-130000-0000bb';
+    Files::ensureDir("$tmp/hist2/.lou/history/$bad");
+    file_put_contents("$tmp/hist2/.lou/history/$bad/entry.json", json_encode(['id' => $bad, 'files' => ['../../outside.txt' => 'added']]));
+    (new WorkingCopy("$tmp/hist2"))->prepare();
+    $there = (new \Lou\Content\History((new WorkingCopy("$tmp/hist2"))->app()))->all();
+    check(count($there) === 1 && $there[0]['id'] === $hid && is_file("$tmp/hist2/var/history/$hid/before/content/x.json"), 'history: another computer gets it when the site is opened, without unsafe entries');
+    Files::removeDir("$work/var/history/$hid");
+    Files::ensureDir("$work/var/history/20261222-140000-0000cc");
+    file_put_contents("$work/var/history/20261222-140000-0000cc/entry.json", json_encode(['id' => '20261222-140000-0000cc', 'files' => []]));
+    $history->gather();
+    check(array_values(array_diff(scandir("$work/.lou/history"), ['.', '..'])) === ['20261222-140000-0000cc'], 'history: what Lou dropped is dropped here too');
+    SiteState::keepHistory($work, false);
+    $history->gather();
+    check(!is_dir("$work/.lou/history") && is_dir("$work/var/history/20261222-140000-0000cc"), 'history: switched off, it leaves the site and stays on the computer');
+    Files::removeDir("$work/var/history");
     // someone deleted a file there: Lou doesn't see it, "Publish everything" puts it back and still removes old files
     unlink("$out/index.html");
     check($deployer->run($fid)['sent'] === 0 && !is_file("$out/index.html"), 'deploy: a file deleted at the target is not noticed');
@@ -1162,6 +1192,10 @@ try {
             fwrite(STDERR, "--- $f\n" . substr((string) file_get_contents($f), -4000) . "\n");
         }
     }
+    $kh = $http('GET', "$admin?r=keep-history", $cookie());
+    check($kh['status'] === 200 && str_contains($kh['body'], 'Save the history with the site'), 'history: the switch has its page');
+    check($http('POST', "$admin?r=keep-history", $cookie() + ['Origin' => "http://127.0.0.1:$port"], '_csrf=' . rawurlencode($m[1] ?? '') . '&on=1')['status'] === 303 && \LouDesktop\SiteState::load($work)->keepHistory, 'history: and the page turns it on');
+    \LouDesktop\SiteState::keepHistory($work, false);
     $folderForm = $http('GET', "$admin?r=publish-target&type=folder", $cookie())['body'];
     check(str_contains($folderForm, 'data-desktop-pick="folder" data-for="s_path" hidden'), 'publish: the folder field has a Browse button (shown by the app)');
     check(str_contains($http('GET', "$admin?r=publish-target&type=zip", $cookie())['body'], 'data-desktop-pick="zip"'), 'publish: the zip field has a save-as Browse button');

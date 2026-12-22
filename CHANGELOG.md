@@ -24,6 +24,8 @@ files to any web host.
   were changed or deleted by other means.
 - The host gets its settings too: on Netlify and Cloudflare Pages the security headers and real redirects (_headers,
   _redirects); on Apache web hosts, with a tick box, the same in .htaccess plus the site's own not-found page.
+- File → Keep history with the site…: the change history can travel in the .lou file (or the site's folder), so earlier
+  versions can be undone on another computer too. Off by default.
 - Lou Desktop updates itself from its signed GitHub releases (installer and AppImage); the portable zip and Scoop
   update the Scoop way.
 - Windows x64 (installer or portable zip, Scoop), macOS Apple silicon and Intel, Linux x64 (AppImage or .deb).

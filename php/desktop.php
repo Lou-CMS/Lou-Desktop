@@ -30,6 +30,7 @@ use LouDesktop\Secrets;
 use LouDesktop\Export;
 use LouDesktop\SiteFile;
 use LouDesktop\SiteFolder;
+use LouDesktop\SiteHistory;
 use LouDesktop\WorkingCopy;
 
 if (PHP_SAPI !== 'cli') {
@@ -86,6 +87,7 @@ try {
             out(['ok' => true, 'file' => $arg(2)]);
         case 'save':
             $t = hrtime(true);
+            (new SiteHistory($arg(1)))->gather();
             if (is_file($arg(1) . '/var/desktop-folder.json')) {
                 $r = (new SiteFolder($arg(2), $arg(1)))->save();
                 $build = null;
@@ -103,6 +105,7 @@ try {
             (new WorkingCopy($arg(1)))->markSaved($arg(2));
             out(['ok' => true, 'files' => $n, 'bytes' => (int) filesize($arg(2)), 'ms' => intdiv(hrtime(true) - $t, 1_000_000)]);
         case 'save-as':
+            (new SiteHistory($arg(1)))->gather();
             is_dir($arg(2)) ? (new SiteFolder($arg(2), $arg(1)))->create() : SiteFile::save($arg(1), $arg(2));
             out(['ok' => true]);
         case 'copy':

@@ -44,6 +44,7 @@ final class WorkingCopy
         }
         Files::ensureDir("$this->dir/var");
         $state = SiteState::load($this->dir);
+        (new SiteHistory($this->dir))->bringIn();
         $this->writeEnv();
         $plugins = $this->syncPlugins();
         $this->installOwnPlugins();
