@@ -93,14 +93,24 @@ final class AdminPages
         } catch (DeployException $e) {
             return $this->a->done('publish', $e->getMessage());
         }
-        return $this->a->done('publish-status', $this->a->tr('Publishing started.'));
+        return $this->a->done('publish-status', '');
+    }
+
+    /** Cancel on the progress page. The deploy stops before its next file. */
+    public function rPostPublishCancel(): Response
+    {
+        $status = new Status($this->work());
+        if (($status->read()['state'] ?? '') === 'running') {
+            $status->cancel();
+        }
+        // no message: it would push Cancel down until the page's first refresh, just when someone reaches for it
+        return $this->a->done('publish-status', '');
     }
 
     public function rGetPublishStatus(): Response
     {
-        $status = (new Status($this->work()))->read();
-        $res = $this->a->page($this->a->tr('Publishing'), 'status', ['status' => $status]);
-        return $res;
+        $status = new Status($this->work());
+        return $this->a->page($this->a->tr('Publishing'), 'status', ['status' => $status->read(), 'stopping' => $status->cancelled()]);
     }
 
     private function work(): string

@@ -25,6 +25,8 @@ $running = ($status['state'] ?? '') === 'running';
   <?php elseif (($status['state'] ?? '') === 'failed'): ?>
     <strong><?= $t('Publishing to {name} did not finish.', ['name' => (string) ($status['name'] ?? '')]) ?></strong> <?= $e((string) ($status['error'] ?? '')) ?>
     <?= $t('What did arrive is remembered: the next try sends the rest.') ?>
+  <?php elseif (($status['state'] ?? '') === 'cancelled'): ?>
+    <?= $t('Publishing to {name} was cancelled.', ['name' => (string) ($status['name'] ?? '')]) ?> <?= $t('Files that were already sent stay there. The next try sends the rest.') ?>
   <?php else: ?>
     <?= $t('Publishing stopped (the app was closed?). The next try carries on.') ?>
   <?php endif ?>

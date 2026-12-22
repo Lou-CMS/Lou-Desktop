@@ -129,6 +129,18 @@ document.addEventListener('scroll', () => closeMenu(false), true);
 // the webview's own menu (Back, Refresh, Save as, Print) means nothing here; text fields keep theirs
 addEventListener('contextmenu', (e) => { if (!e.target.closest('input, textarea, code, pre')) e.preventDefault(); });
 
+// ------------------------------------------------------------------ opening a site
+
+async function showOpening() {
+  const names = await invoke('opening_sites');
+  document.body.classList.toggle('opening', names.length > 0);
+  document.getElementById('opening').replaceChildren(...(names.length === 0 ? [] : [
+    el('span', { className: 'icon', ariaHidden: 'true' }),
+    el('div', {}, el('strong', {}, 'Opening ' + names.join(', ') + '…'),
+      el('p', {}, 'The first time, Lou Desktop builds the whole site. With hundreds of pages that can take a while.')),
+  ]));
+}
+
 // ------------------------------------------------------------------ updates
 // One quiet line in the footer; a card above the recent sites only when there is something to do.
 // App updates: a new Lou Desktop (shell, PHP and a newer Lou line). Lou updates: fixes of the bundled Lou's line.
@@ -246,6 +258,8 @@ document.getElementById('check').addEventListener('click', check);
 document.getElementById('new').addEventListener('click', () => invoke('new_dialog'));
 document.getElementById('open').addEventListener('click', () => invoke('open_dialog'));
 window.__TAURI__.event.listen('recent-changed', showRecent);
+window.__TAURI__.event.listen('opening-changed', showOpening);
+showOpening();
 // the app tells the page while a site is dragged over the window, so it can show where to drop it
 window.__TAURI__.event.listen('drop-hover', (e) => document.body.classList.toggle('dropping', e.payload === true));
 showRecent();

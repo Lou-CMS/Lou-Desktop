@@ -44,7 +44,11 @@ li.missing button:hover { border-color: var(--line); }
 li.missing .when { color: var(--warn); }
 .hint { color: var(--muted); font-size: .85rem; margin: 0; }
 
-#cards:empty { display: none; }
+#opening:empty, #cards:empty { display: none; }
+#opening { display: flex; align-items: center; gap: .9rem; padding: 1rem 1.25rem; border-radius: .65rem; background: var(--card); border: 1px solid var(--line); }
+#opening p { margin: 0; font-size: .92rem; color: var(--muted); }
+#opening .icon { width: 1.25rem; height: 1.25rem; flex: none; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--link); animation: spin 1s linear infinite; }
+body.opening #new, body.opening #open, body.opening #recent button { pointer-events: none; opacity: .6; }
 #cards { display: flex; flex-direction: column; gap: .75rem; }
 .card { display: flex; flex-direction: column; gap: .6rem; padding: 1rem 1.25rem; border-radius: .65rem; background: var(--news); border: 1px solid var(--news-line); }
 .card.quiet { background: var(--card); border-color: var(--line); }
@@ -65,7 +69,7 @@ footer .icon.checking { border: 2px solid var(--line); border-top-color: var(--l
 footer .icon.ok { background: var(--ok); mask: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 0a8 8 0 1 0 0 16A8 8 0 0 0 8 0zm3.6 5.2-4.4 5-2.8-2.6 1-1.1 1.7 1.6 3.4-3.9z"/></svg>') center / contain no-repeat; }
 footer .icon.warn { background: var(--warn); mask: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 1 15.5 14.5h-15zm-.9 4.5v4h1.8v-4zm0 5.3v1.8h1.8v-1.8z"/></svg>') center / contain no-repeat; border-radius: 0; }
 @keyframes spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { footer .icon.checking { animation: none; } }
+@media (prefers-reduced-motion: reduce) { footer .icon.checking, #opening .icon { animation: none; } }
 
 body.dropping main { outline: 3px dashed var(--link); outline-offset: -.75rem; border-radius: 1rem; }
 body.dropping .hint { color: var(--link); font-weight: 600; }

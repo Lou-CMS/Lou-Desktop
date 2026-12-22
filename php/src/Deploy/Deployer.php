@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace LouDesktop\Deploy;
 
+use Lou\App;
 use Lou\Build\Builder;
+use Lou\Build\BuildLock;
 use Lou\Http\CurlHttpClient;
 use Lou\Http\HttpClient;
 use Lou\Build\StaticExport;
@@ -131,9 +133,8 @@ final class Deployer
         $base = ['target' => $id, 'name' => $target['name']];
         $tmp = $this->copy->app()->varDir . '/desktop-deploy-' . bin2hex(random_bytes(4));
         try {
-            $status->write($base + ['state' => 'running', 'step' => 'build']);
             $app = $this->copy->app();
-            $built = (new Builder($app))->build(View::MODE_LIVE, $tmp);
+            $built = $this->build($app, $tmp, $status, $base);
             $files = [];
             foreach ((new StaticExport($app))->files($tmp) as $rel) {
                 $files[$rel] = (string) hash_file('sha256', "$tmp/$rel");
@@ -159,6 +160,7 @@ final class Deployer
                 usort($send, static fn (string $a, string $b): int => [self::isPage($a), $a] <=> [self::isPage($b), $b]);
                 $total = count($send) + count($remove);
                 foreach ($send as $rel) {
+                    self::stopIfCancelled($status);
                     $transport->put($rel, "$tmp/$rel");
                     if (!$whole) {
                         $done[$rel] = $files[$rel];
@@ -167,6 +169,7 @@ final class Deployer
                     $this->progress($status, $base, ++$n, $total, $rel);
                 }
                 foreach ($remove as $rel) {
+                    self::stopIfCancelled($status);
                     $transport->delete($rel);
                     unset($done[$rel]);
                     $this->progress($status, $base, ++$n, $total, $rel);
@@ -189,13 +192,49 @@ final class Deployer
                 'ms' => intdiv(hrtime(true) - $t0, 1_000_000), 'warnings' => array_values($built['warnings'])];
             $status->write(['state' => 'done'] + $result);
             return $result;
+        } catch (DeployCancelled $e) {
+            $status->write($base + ['state' => 'cancelled']);
+            throw $e;
         } catch (\Throwable $e) {
             $message = $e instanceof DeployException ? $e->getMessage() : 'Publishing stopped: ' . $e->getMessage();
             $status->write($base + ['state' => 'failed', 'error' => $message]);
             throw $e instanceof DeployException ? $e : new DeployException($message, 0, $e);
         } finally {
             Files::removeDir($tmp);
+            $status->forgetCancel();
             $status->unlock();
+        }
+    }
+
+    /**
+     * Lou's live build into $tmp, in short parts so the progress page can show how far it is.
+     * @param array<string, mixed> $base
+     * @return array{pages: int, warnings: list<string>}
+     */
+    private function build(App $app, string $tmp, Status $status, array $base): array
+    {
+        $builder = new Builder($app);
+        $state = BuildLock::run($app, static fn (): array => $builder->begin(View::MODE_LIVE, $tmp));
+        try {
+            do {
+                $status->write($base + ['state' => 'running', 'step' => 'build', 'done' => (int) $state['next'], 'total' => (int) $state['total']]);
+                self::stopIfCancelled($status);
+                $rendered = BuildLock::run($app, static function () use ($builder, &$state): bool {
+                    return $builder->step($state, microtime(true) + 0.5);
+                });
+            } while (!$rendered);
+            $status->write($base + ['state' => 'running', 'step' => 'build', 'done' => (int) $state['total'], 'total' => (int) $state['total']]);
+            return BuildLock::run($app, static fn (): array => $builder->end($state));
+        } catch (\Throwable $e) {
+            $builder->abandon($state);
+            throw $e;
+        }
+    }
+
+    private static function stopIfCancelled(Status $status): void
+    {
+        if ($status->cancelled()) {
+            throw new DeployCancelled();
         }
     }
 

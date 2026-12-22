@@ -1,8 +1,13 @@
 <?php
-/** Progress of a running publish. The page reloads itself every two seconds until it is done (no script needed). */
+/** Progress of a running publish. The page reloads itself every second until it is done (no script needed). */
 $state = (string) ($status['state'] ?? '');
+$sending = ($status['step'] ?? '') === 'send';
+$total = (int) ($status['total'] ?? 0);
+$done = (int) ($status['done'] ?? 0);
+// one bar for both halves: building the site, then sending it
+$percent = $sending ? 50 + intdiv(50 * $done, max(1, $total)) : intdiv(50 * $done, max(1, $total));
 ?>
-<?php if ($state === 'running'): ?><meta http-equiv="refresh" content="2"><?php endif ?>
+<?php if ($state === 'running'): ?><meta http-equiv="refresh" content="1"><?php endif ?>
 <div class="page-head">
   <h1><?= $t('Publishing') ?></h1>
   <div class="page-actions"><a class="btn" href="<?= $self ?>?r=publish"><?= $t('Back to Publish') ?></a></div>
@@ -10,13 +15,18 @@ $state = (string) ($status['state'] ?? '');
 <?php if ($status === null): ?>
 <p class="muted"><?= $t('Nothing is being published.') ?></p>
 <?php elseif ($state === 'running'): ?>
-  <?php if (($status['step'] ?? '') !== 'send'): ?>
-  <p><?= $t('Building the site…') ?></p>
-  <?php else: $total = max(1, (int) ($status['total'] ?? 1)); $done = (int) ($status['done'] ?? 0); ?>
-  <p><?= $t('Sending to {name}: {done} of {total}', ['name' => (string) ($status['name'] ?? ''), 'done' => $done, 'total' => (int) ($status['total'] ?? 0)]) ?></p>
-  <progress max="<?= $total ?>" value="<?= $done ?>"></progress>
-  <?php if (!empty($status['file'])): ?><p class="muted"><small><code><?= $e((string) $status['file']) ?></code></small></p><?php endif ?>
-  <?php endif ?>
+  <section class="card wide job">
+    <p class="job-bar"><progress max="100" value="<?= $percent ?>"><?= $percent ?>%</progress> <span class="job-percent"><?= $percent ?>%</span></p>
+    <p class="job-step"><?php if ($sending): ?><?= $t('Sending to {name}: {done} of {total}', ['name' => (string) ($status['name'] ?? ''), 'done' => $done, 'total' => $total]) ?><?php
+        elseif ($total > 0): ?><?= $t('Building the site: {done} of {total} pages', ['done' => $done, 'total' => $total]) ?><?php else: ?><?= $t('Building the site…') ?><?php endif ?></p>
+    <?php if (!empty($status['file'])): ?><p class="muted"><small><code><?= $e((string) $status['file']) ?></code></small></p><?php endif ?>
+    <?php if ($stopping): ?><p class="muted"><?= $t('Stopping…') ?></p><?php else: ?>
+    <form method="post" action="<?= $self ?>?r=publish-cancel">
+      <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
+      <button class="btn" type="submit"><?= $t('Cancel') ?></button>
+    </form>
+    <?php endif ?>
+  </section>
   <p class="muted"><?= $t('You can keep editing meanwhile. Changes you publish now go out next time.') ?></p>
 <?php elseif ($state === 'done'): ?>
   <p><strong><?= $t('Published to {name}.', ['name' => (string) $status['name']]) ?></strong>
@@ -25,6 +35,8 @@ $state = (string) ($status['state'] ?? '');
 <?php elseif ($state === 'failed'): ?>
   <div class="alert alert-error"><strong><?= $t('Publishing did not finish.') ?></strong> <?= $e((string) ($status['error'] ?? '')) ?></div>
   <p class="muted"><?= $t('What did arrive is remembered: the next try sends the rest.') ?></p>
+<?php elseif ($state === 'cancelled'): ?>
+  <p><strong><?= $t('Publishing was cancelled.') ?></strong> <?= $t('Files that were already sent stay there. The next try sends the rest.') ?></p>
 <?php else: ?>
   <p class="muted"><?= $t('Publishing stopped (the app was closed?). The next try carries on.') ?></p>
 <?php endif ?>

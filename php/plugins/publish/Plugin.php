@@ -15,7 +15,7 @@ final class Plugin implements \Lou\Plugin\Plugin
     public function register(Registry $r): void
     {
         foreach ([['GET', 'publish'], ['GET', 'publish-target'], ['GET', 'publish-status'], ['POST', 'publish-target'],
-                     ['POST', 'publish-target-delete'], ['POST', 'publish-run']] as [$method, $route]) {
+                     ['POST', 'publish-target-delete'], ['POST', 'publish-run'], ['POST', 'publish-cancel']] as [$method, $route]) {
             $r->adminRoute($method, $route, AdminPages::class, 'editor');
         }
         $r->menuItem('publish', 'Publish to the web', 'ext', 'editor', ['publish-target', 'publish-status']);

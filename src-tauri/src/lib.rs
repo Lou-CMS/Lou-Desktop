@@ -140,6 +140,8 @@ struct Secrets(Option<Arc<secrets::Broker>>);
 struct Sites {
     open: Mutex<HashMap<String, Site>>,
     next: Mutex<u32>,
+    /// file or folder names of the sites being opened right now (the start window shows them)
+    opening: Mutex<Vec<String>>,
     /// set while Quit saves every open site, so the final exit isn't stopped again
     quitting: AtomicBool,
 }
@@ -254,8 +256,24 @@ fn open_any(app: &AppHandle, p: &Path) -> Result<(), String> {
     }
 }
 
-/// Open a site file or folder in its own window, or focus the window that already has it.
+/// Open a site file or folder in its own window, or focus the window that already has it. The first time, Lou builds
+/// the whole site, which takes a while for a big one: the start window says so meanwhile.
 fn open_site(app: &AppHandle, file: &Path) -> Result<(), String> {
+    let name = file.file_name().unwrap_or_default().to_string_lossy().to_string();
+    app.state::<Sites>().opening.lock().unwrap().push(name.clone());
+    let _ = app.emit("opening-changed", ());
+    let result = open_window(app, file);
+    let sites = app.state::<Sites>();
+    let mut opening = sites.opening.lock().unwrap();
+    if let Some(i) = opening.iter().position(|n| *n == name) {
+        opening.remove(i);
+    }
+    drop(opening);
+    let _ = app.emit("opening-changed", ());
+    result
+}
+
+fn open_window(app: &AppHandle, file: &Path) -> Result<(), String> {
     let t = Instant::now();
     let file = php::plain(std::fs::canonicalize(file).map_err(|e| format!("Cannot open {}: {e}", file.display()))?);
     let sites = app.state::<Sites>();
@@ -808,6 +826,11 @@ fn recent_sites(app: AppHandle) -> Vec<Value> {
         .collect()
 }
 
+#[tauri::command]
+fn opening_sites(app: AppHandle) -> Vec<String> {
+    app.state::<Sites>().opening.lock().unwrap().clone()
+}
+
 /// Right click → Remove from list (the site file itself stays where it is).
 #[tauri::command]
 fn forget_recent(app: AppHandle, path: String) {
@@ -1189,7 +1212,7 @@ fn run(context: tauri::Context<tauri::Wry>) {
         // without it (no loopback port?) sites still open; PHP then keeps secrets in its encrypted fallback file
         .manage(Secrets(secrets::Broker::start(Box::new(secrets::Keychain)).ok()))
         .invoke_handler(tauri::generate_handler![
-            recent_sites, open_dialog, new_dialog, open_recent, core_status, core_check, core_update, app_status, app_check, app_update, open_releases,
+            recent_sites, opening_sites, open_dialog, new_dialog, open_recent, core_status, core_check, core_update, app_status, app_check, app_update, open_releases,
             assistant_info, claude_connect, forget_recent, show_recent
         ])
         .setup(|app| {
@@ -1204,6 +1227,20 @@ fn run(context: tauri::Context<tauri::Wry>) {
                 show_start(&handle);
             } else {
                 open_all(&handle, files);
+                // a big site's first opening takes a while (or it failed): not a program without any window until then
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                    let none_open = |app: &AppHandle| app.state::<Sites>().open.lock().unwrap().is_empty();
+                    if none_open(&handle) {
+                        show_start(&handle);
+                        if !none_open(&handle) {
+                            // it opened just now
+                            if let Some(start) = handle.get_webview_window(START) {
+                                let _ = start.close();
+                            }
+                        }
+                    }
+                });
             }
             Ok(())
         })

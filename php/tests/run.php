@@ -290,6 +290,28 @@ try {
     check(($m['complete'] ?? true) === false && count($m['files']) === 3, 'deploy: a broken publish remembers what arrived');
     $r5 = $deployer->run($fid);
     check($r5['sent'] === $r1['files'] - 3 && is_file("$out/index.html"), 'deploy: the next publish sends only the rest');
+    // Cancel: while building nothing is sent; while sending it stops before the next file and remembers what arrived
+    @unlink($work . '/.lou/deploys/' . $fid . '.json');
+    $deployer->status()->cancel();
+    throws(static fn () => $deployer->run($fid), 'deploy: cancelled while building');
+    check(($deployer->status()->read()['state'] ?? '') === 'cancelled' && $targets->manifest($fid) === null && !$deployer->status()->cancelled(), 'deploy: cancelled, nothing sent, the mark is gone');
+    check(glob("$work/var/desktop-deploy-*") === [] && glob("$work/var/.lou-tmp-*") === [], 'deploy: a cancelled build leaves nothing behind');
+    $n = 0;
+    $watch = new Deployer($copy, $sec, static function (array $t, Secrets $s) use (&$n, $deployer): Transport {
+        return new class ((string) $t['settings']['path'], $n, $deployer->status()) implements Transport {
+            private FolderTransport $f;
+            public function __construct(string $dir, private int &$n, private \LouDesktop\Deploy\Status $st) { $this->f = new FolderTransport($dir); }
+            public function open(): void { $this->f->open(); }
+            public function put(string $rel, string $local): void { $this->f->put($rel, $local); if (++$this->n === 4) { $this->st->cancel(); } }
+            public function delete(string $rel): void { $this->f->delete($rel); }
+            public function close(): void {}
+            public function abort(): void {}
+            public function full(): bool { return false; }
+        };
+    });
+    throws(static fn () => $watch->run($fid), 'deploy: cancelled while sending');
+    check($n === 4 && count($targets->manifest($fid)['files'] ?? []) === 4 && $targets->manifest($fid)['complete'] === false, 'deploy: it stops before the next file and remembers the four that arrived');
+    check($deployer->run($fid)['sent'] === $r1['files'] - 4, 'deploy: the next publish carries on after a cancel');
     // zip
     $zid = $targets->save(null, 'zip', '', ['path' => "$tmp/site-export.zip"], $sec);
     $rz = $deployer->run($zid);
@@ -1088,6 +1110,20 @@ try {
     check($state === 'done' && is_file("$webOut/index.html"), 'publish: the background publish finishes ' . json_encode((new \LouDesktop\Deploy\Status($work))->read()));
     $progress = $http('GET', "$admin?r=publish-status", $cookie());
     check($progress['status'] === 200 && str_contains($progress['body'], 'Published to Web'), 'publish: the status page says how it went');
+    $st = new \LouDesktop\Deploy\Status($work);
+    $st->lock();
+    foreach ([[['step' => 'start'], '0%', 'Building the site'], [['step' => 'build', 'done' => 5, 'total' => 10], '25%', '5 of 10 pages'], [['step' => 'send', 'done' => 5, 'total' => 10, 'name' => 'Web'], '75%', 'Sending to Web: 5 of 10']] as [$s, $pc, $label]) {
+        $st->write(['state' => 'running'] + $s);
+        $body = $http('GET', "$admin?r=publish-status", $cookie())['body'];
+        check(str_contains($body, ">$pc</span>") && str_contains($body, $label) && str_contains($body, 'r=publish-cancel'), "publish: the bar at $pc, with Cancel");
+    }
+    $http('POST', "$admin?r=publish-cancel", $cookie() + $origin, "_csrf=$csrfTok");
+    check($st->cancelled(), 'publish: Cancel asks the running publish to stop');
+    $body = $http('GET', "$admin?r=publish-status", $cookie())['body'];
+    check(!str_contains($body, 'r=publish-cancel') && str_contains($body, 'Stopping'), 'publish: the page says it is stopping');
+    $st->forgetCancel();
+    $st->write(['state' => 'done', 'name' => 'Web', 'sent' => 1, 'removed' => 0, 'unchanged' => 0]);
+    $st->unlock();
 
     // ---------------------------------------------------------------- assistants: `lou-desktop mcp` (stdio) → the window's server
     $mcpCall = static fn (array $headers, string $body = '{"tool":"describe_site","arguments":{},"client":"Test"}') => $http('POST', Gate::MCP_PATH, $headers + ['Content-Type' => 'application/json', 'Content-Length' => (string) strlen($body)], $body);
