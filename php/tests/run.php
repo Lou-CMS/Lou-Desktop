@@ -698,6 +698,9 @@ try {
     };
     $subOf = static fn (string $repo, string $base = 'https://example.com', string $type = 'github'): ?\LouDesktop\Deploy\SubFolder => \LouDesktop\Deploy\SubFolder::for(['type' => $type, 'settings' => ['repo' => $repo]], $appAt($base));
     check($subOf('acme/acme.github.io') === null && $subOf('acme/site', 'https://www.acme.test') === null && $subOf('acme/site', type: 'ftp') === null, 'subfolder: not for owner.github.io, a domain of its own or another host');
+    $seenAt = static fn (string $repo, string $base = 'https://example.com', string $type = 'github'): ?string => \LouDesktop\Deploy\SubFolder::address(['type' => $type, 'settings' => ['repo' => $repo]], $appAt($base));
+    check($seenAt('Acme/Site') === 'https://acme.github.io/Site/' && $seenAt('acme/acme.github.io') === 'https://acme.github.io/' && $seenAt('acme/site', 'https://www.acme.test') === 'https://www.acme.test/'
+        && $seenAt('acme/site', 'https://acme.github.io') === 'https://acme.github.io/site/' && $seenAt('acme/site', type: 'ftp') === null, 'subfolder: the address the site has on GitHub Pages');
     $sub = $subOf('Acme/site');
     check($sub?->prefix === '/site' && $subOf('acme/site', 'https://acme.github.io')?->prefix === '/site', 'subfolder: the repository name');
     $html = '<a class="x" href="/en/">a > b href="/no/"</a><img alt="a > b" src=\'/assets/a.webp?v=1\' srcset="/assets/a-400.webp 400w, /assets/a.webp 800w"><a href="//cdn.test/x"></a><a href="/"></a>'
@@ -1232,7 +1235,7 @@ try {
     Files::ensureDir("$work/var/desktop-docroot");
     $mcpKey = bin2hex(random_bytes(32));
     $env = getenv() + ['LOU_DESKTOP_SITE' => $work, 'LOU_DESKTOP_KEY' => $key, 'LOU_DESKTOP_VIEW_KEY' => $viewKey, 'LOU_DESKTOP_MCP_KEY' => $mcpKey,
-        'LOU_DESKTOP_PORT' => (string) $port, 'LOU_DESKTOP_CORE' => LOU_DESKTOP_CORE];
+        'LOU_DESKTOP_PORT' => (string) $port, 'LOU_DESKTOP_CORE' => LOU_DESKTOP_CORE, 'LOU_DESKTOP_DATA' => "$tmp/appdata-window"];
     $ini = php_ini_loaded_file() === false ? ['-n'] : [];
     $proc = proc_open(array_merge([PHP_BINARY], $ini, ['-d', 'display_errors=0', '-S', "127.0.0.1:$port", '-t', "$work/var/desktop-docroot", dirname(__DIR__) . '/router.php']),
         [0 => ['file', PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null', 'r'], 1 => ['file', "$tmp/server.log", 'a'], 2 => ['file', "$tmp/server.log", 'a']], $pipes, $work, $env);
@@ -1367,6 +1370,9 @@ try {
     (new \LouDesktop\Deploy\Targets($work))->saveManifest($tid, array_slice((new \LouDesktop\Deploy\Targets($work))->manifest($tid)['files'], 1), true);
     $body = $http('GET', "$admin?r=publish", $cookie())['body'];
     check(str_contains($body, '1 change<') && str_contains($body, 'Publish changes (1)'), 'publish: the button says how many files changed');
+    $http('POST', "$admin?r=publish-target", $cookie() + $origin, "_csrf=$csrfTok&type=github&name=Pages&s_repo=acme%2Fsite&s_token=t");
+    $body = $http('GET', "$admin?r=publish", $cookie())['body'];
+    check(str_contains($body, 'Site address there:') && preg_match('#<a href="(https://[^"]+/)" target="_blank" rel="noopener">[^<]+</a></p>#', $body) === 1, 'publish: a GitHub Pages card says which address the site has');
     $css = $http('GET', '/_lou-desktop/publish.css', $cookie());
     check($css['status'] === 200 && str_contains($css['body'], '.pub-card'), 'publish: its stylesheet is served');
     $http('POST', "$admin?r=publish-run", $cookie() + $origin, "_csrf=$csrfTok&id=$tid&all=1");

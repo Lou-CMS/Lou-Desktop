@@ -10,6 +10,7 @@ use LouDesktop\Deploy\DeployException;
 use LouDesktop\Deploy\Launcher;
 use LouDesktop\Deploy\LocalFiles;
 use LouDesktop\Deploy\Status;
+use LouDesktop\Deploy\SubFolder;
 use LouDesktop\Deploy\Targets;
 use LouDesktop\Secrets;
 use LouDesktop\SiteHistory;
@@ -33,7 +34,7 @@ final class AdminPages
         $list = [];
         foreach ($all as $id => $t) {
             $manifest = $targets->manifest($id);
-            $list[] = $t + ['manifest' => $manifest, 'changes' => $files === null ? null : array_sum(LocalFiles::changes($local->forTarget($files, $t), $manifest['files'] ?? []))];
+            $list[] = $t + ['manifest' => $manifest, 'address' => SubFolder::address($t, $app), 'changes' => $files === null ? null : array_sum(LocalFiles::changes($local->forTarget($files, $t), $manifest['files'] ?? []))];
         }
         return $this->a->page($this->a->tr('Publish to the web'), 'publish', [
             'targets' => $list, 'status' => (new Status($work))->read(),

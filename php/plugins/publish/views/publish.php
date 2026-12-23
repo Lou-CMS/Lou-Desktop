@@ -58,6 +58,7 @@ $run = static function (string $id, string $label, bool $primary, bool $all, str
         <?php endif ?>
       </div>
       <p><?= $t($kind) ?><?php if ($where !== ''): ?> · <code><?= $e($where) ?></code><?php endif ?></p>
+      <?php if ($tg['address'] !== null): ?><p><?= $t('Site address there:') ?> <a href="<?= $e($tg['address']) ?>" target="_blank" rel="noopener"><?= $e((string) preg_replace('#^https?://|/$#', '', $tg['address'])) ?></a></p><?php endif ?>
       <p><small><?php if ($published): ?><?= $t('Last published {!when}', ['when' => $time((string) $tg['manifest']['at'])]) ?><?php
           elseif ($changes !== null): ?><?= $t('{n} files to send', ['n' => number_format($changes)]) ?><?php endif ?></small></p>
     </div>

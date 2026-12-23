@@ -41,6 +41,18 @@ final class SubFolder
         return new self("/$name", $app->baseUrlConfigured() && $host !== strtolower("$owner.github.io") ? '' : $base, "$to/$name");
     }
 
+    /** Where a GitHub Pages target's site can be seen: its own domain, or an address at github.io. Null for other targets. @param array<string, mixed> $target */
+    public static function address(array $target, App $app): ?string
+    {
+        $owner = explode('/', (string) ($target['settings']['repo'] ?? ''))[0];
+        if (($target['type'] ?? '') !== 'github' || $owner === '') {
+            return null;
+        }
+        $base = rtrim((string) $app->config['base_url'], '/');
+        $own = $app->baseUrlConfigured() && !str_ends_with(strtolower((string) parse_url($base, PHP_URL_HOST)), '.github.io');
+        return $own ? "$base/" : (self::for($target, $app)?->to ?? 'https://' . strtolower($owner) . '.github.io') . '/';
+    }
+
     /** What the result depends on besides the build. */
     public function key(): string
     {
