@@ -19,8 +19,11 @@ final class LocalFiles
     {
     }
 
-    /** @return array<string, string>|null relative path => sha256; null while there is no finished build */
-    public function hashes(): ?array
+    /**
+     * @param ?SubFolder $sub as a target with its site one folder down gets them
+     * @return array<string, string>|null relative path => sha256; null while there is no finished build
+     */
+    public function hashes(?SubFolder $sub = null): ?array
     {
         $live = $this->app->varDir . '/live.json';
         $build = is_file($live) ? (string) (json_decode((string) file_get_contents($live), true)['build'] ?? '') : '';
@@ -28,14 +31,16 @@ final class LocalFiles
         if ($build === '' || !is_file("$dir/index.html")) {
             return null;
         }
-        $file = $this->app->varDir . '/deploy-files.json';
+        $file = $this->app->varDir . '/deploy-files' . ($sub === null ? '' : '-' . $sub->key()) . '.json';
         $saved = is_file($file) ? json_decode((string) file_get_contents($file), true) : null;
         if (is_array($saved) && ($saved['build'] ?? null) === $build && is_array($saved['files'] ?? null)) {
             return $saved['files'];
         }
         $files = [];
         foreach ((new StaticExport($this->app))->files($dir) as $rel) {
-            $files[$rel] = (string) hash_file('sha256', "$dir/$rel");
+            $files[$rel] = $sub !== null && SubFolder::touches($rel)
+                ? hash('sha256', $sub->contents($rel, (string) file_get_contents("$dir/$rel")))
+                : (string) hash_file('sha256', "$dir/$rel");
         }
         Fs::writeJson($file, ['build' => $build, 'files' => $files]);
         return $files;
@@ -49,6 +54,10 @@ final class LocalFiles
      */
     public function forTarget(array $files, array $target): array
     {
+        $sub = SubFolder::for($target, $this->app);
+        if ($sub !== null) {
+            $files = $this->hashes($sub) ?? $files;
+        }
         return array_map(static fn (string $s): string => hash('sha256', $s), HostFiles::for($target, $this->app, $this->app->outputDir())) + $files;
     }
 

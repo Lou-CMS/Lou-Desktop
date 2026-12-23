@@ -7,7 +7,6 @@ namespace LouDesktop\Deploy;
 use Lou\App;
 use Lou\Build\Builder;
 use Lou\Build\BuildLock;
-use Lou\Http\CurlHttpClient;
 use Lou\Http\HttpClient;
 use Lou\Build\StaticExport;
 use Lou\View;
@@ -103,12 +102,12 @@ final class Deployer
                 static function (string $fp) use ($targets, $id): void {
                     $targets?->remember($id, 'host_key', $fp);
                 }),
-            'github' => new GitHubPagesTransport($http ?? new CurlHttpClient(60), (string) $s['repo'],
-                ($s['branch'] ?? '') !== '' ? (string) $s['branch'] : 'gh-pages', $secret('token'), $siteHost),
-            'gitlab' => new GitLabPagesTransport($http ?? new CurlHttpClient(120), (string) ($s['url'] ?? ''), (string) $s['project'],
+            'github' => new GitHubPagesTransport($http ?? new KeepAliveHttp(60), (string) $s['repo'],
+                ($s['branch'] ?? '') !== '' ? (string) $s['branch'] : 'gh-pages', $secret('token'), $siteHost, $sleep),
+            'gitlab' => new GitLabPagesTransport($http ?? new KeepAliveHttp(120), (string) ($s['url'] ?? ''), (string) $s['project'],
                 (string) ($s['branch'] ?? ''), $secret('token'), $sleep),
-            'netlify' => new NetlifyTransport($http ?? new CurlHttpClient(120), (string) $s['site'], $secret('token'), $sleep),
-            'cloudflare' => new CloudflarePagesTransport($http ?? new CurlHttpClient(120), (string) $s['account'], (string) $s['project'],
+            'netlify' => new NetlifyTransport($http ?? new KeepAliveHttp(120), (string) $s['site'], $secret('token'), $sleep),
+            'cloudflare' => new CloudflarePagesTransport($http ?? new KeepAliveHttp(120), (string) $s['account'], (string) $s['project'],
                 (string) ($s['branch'] ?? ''), $secret('token'), $sleep),
             default  => throw new DeployException('Unknown kind of target.'),
         };
@@ -136,7 +135,13 @@ final class Deployer
             $app = $this->copy->app();
             $built = $this->build($app, $tmp, $status, $base);
             $files = [];
+            $sub = SubFolder::for($target, $app);
             foreach ((new StaticExport($app))->files($tmp) as $rel) {
+                if ($sub !== null && SubFolder::touches($rel)) {
+                    $contents = $sub->contents($rel, (string) file_get_contents("$tmp/$rel"));
+                    unlink("$tmp/$rel");   // may be a hard link to the site's own file, which must stay as it is
+                    file_put_contents("$tmp/$rel", $contents);
+                }
                 $files[$rel] = (string) hash_file('sha256', "$tmp/$rel");
             }
             foreach (HostFiles::for($target, $app, $tmp) as $rel => $contents) {

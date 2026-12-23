@@ -47,7 +47,7 @@ final class Targets
             'htaccess' => ['Settings for an Apache web host (.htaccess)', 'bool', false, 'Most web hosts use Apache or LiteSpeed. Adds the site\'s own not-found page, real redirects and security headers. A .htaccess file that is there already is kept as .htaccess.before-lou. If the site shows a server error afterwards, untick this and publish again.', true],
         ]],
         'github' => ['label' => 'GitHub Pages', 'settings' => [
-            'repo'   => ['Repository', 'text', true, 'owner/name, for example acme/example-site. It may be new and empty. After the first publish, choose "Deploy from a branch" and the branch below in the repository\'s Settings → Pages.'],
+            'repo'   => ['Repository', 'text', true, 'owner/name, for example acme/example-site. It may be new and empty. After the first publish, choose "Deploy from a branch" and the branch below in the repository\'s Settings → Pages. The site is then at owner.github.io/name/, or at your own domain if that is the site address in Settings.'],
             'branch' => ['Branch', 'text', false, 'Leave empty for gh-pages. Each publish is one commit on it.'],
             'token'  => ['Access token', 'secret', true, 'A fine-grained personal access token for this repository only, with Contents: read and write (github.com → Settings → Developer settings).'],
         ]],

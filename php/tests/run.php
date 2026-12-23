@@ -507,6 +507,8 @@ try {
         public int $failCommits = 0;
         public string $token = '';
         public bool $empty = false;   // a repository without a commit
+        public int $slowDown = 0;
+        public int $blobPosts = 0;
         public function request(string $method, string $url, array $headers = [], ?string $body = null): array
         {
             $this->calls++;
@@ -519,8 +521,8 @@ try {
             }
             if ($method === 'PUT' && preg_match('#^/contents/([^/]+)$#', $path, $m)) {
                 $data = base64_decode($b['content']);
-                $this->blobs[sha1("blob $data")] = $data;
-                $this->trees['t0'] = [$m[1] => sha1("blob $data")];
+                $this->blobs[GitLabPagesTransport::blobId($data)] = $data;
+                $this->trees['t0'] = [$m[1] => GitLabPagesTransport::blobId($data)];
                 $this->commits['c0'] = ['tree' => 't0', 'parents' => []];
                 $this->refs['main'] = 'c0';
                 $this->empty = false;
@@ -533,10 +535,23 @@ try {
                 return isset($this->refs[$m[1]]) ? $j(200, ['object' => ['sha' => $this->refs[$m[1]]]]) : $j(404, ['message' => 'Not Found']);
             }
             if ($method === 'POST' && $path === '/git/blobs') {
+                if ($this->slowDown > 0) {
+                    $this->slowDown--;
+                    return $j(403, ['message' => 'You have exceeded a secondary rate limit.']) + ['retryAfter' => 7];
+                }
                 $data = base64_decode($b['content']);
-                $sha = sha1("blob $data");
+                $sha = GitLabPagesTransport::blobId($data);
                 $this->blobs[$sha] = $data;
+                $this->blobPosts++;
                 return $j(201, ['sha' => $sha]);
+            }
+            if ($method === 'HEAD' && preg_match('#^/git/blobs/(\w+)$#', $path, $m)) {
+                return ['status' => isset($this->blobs[$m[1]]) ? 200 : 404, 'body' => ''];
+            }
+            if ($method === 'GET' && preg_match('#^/git/trees/(\w+)\?recursive=1$#', $path, $m)) {
+                $list = [];
+                foreach ($this->trees[$m[1]] as $p => $sha) { $list[] = ['path' => $p, 'type' => 'blob', 'sha' => $sha]; }
+                return $j(200, ['tree' => $list, 'truncated' => false]);
             }
             if ($method === 'GET' && preg_match('#^/git/commits/(\w+)$#', $path, $m)) {
                 return $j(200, ['tree' => ['sha' => $this->commits[$m[1]]['tree']]]);
@@ -544,6 +559,13 @@ try {
             if ($method === 'POST' && $path === '/git/trees') {
                 $files = isset($b['base_tree']) ? $this->trees[$b['base_tree']] : [];
                 foreach ($b['tree'] as $e) {
+                    if (isset($e['content'])) {
+                        $e['sha'] = GitLabPagesTransport::blobId($e['content']);
+                        $this->blobs[$e['sha']] = $e['content'];
+                    }
+                    if ($e['sha'] === null ? !isset($files[$e['path']]) : !isset($this->blobs[$e['sha']])) {
+                        return $j(422, ['message' => 'GitRPC::BadObjectState']);   // removes what isn't there, or names an unknown blob
+                    }
                     if ($e['sha'] === null) { unset($files[$e['path']]); } else { $files[$e['path']] = $e['sha']; }
                 }
                 ksort($files);
@@ -580,7 +602,8 @@ try {
     };
     $gid = $targets->save(null, 'github', 'Pages', ['repo' => 'acme/site', 'branch' => '', 'token' => 'github_pat_secret'], $sec);
     check(!str_contains((string) file_get_contents("$work/.lou/targets.json"), 'github_pat'), 'github: the token is not in targets.json');
-    $ghDeployer = new Deployer($copy, $sec, static fn (array $t, Secrets $s): Transport => Deployer::transport($t, $s, null, 'www.example.org', $gh));
+    $slept = new ArrayObject();
+    $ghDeployer = new Deployer($copy, $sec, static fn (array $t, Secrets $s): Transport => Deployer::transport($t, $s, null, 'www.example.org', $gh, static function (float $s) use ($slept): void { $slept->append($s); }));
     $g1 = $ghDeployer->run($gid);
     $onBranch = $gh->files('gh-pages');
     check($g1['sent'] === $g1['files'] && isset($onBranch['index.html']) && count($onBranch) === $g1['files'] + 2, 'github: the first publish is one commit with every file on gh-pages');
@@ -599,13 +622,102 @@ try {
     check(!isset($gh->files('gh-pages')['assets/extra/new.txt']) && count($gh->files('gh-pages')) === $g1['files'] + 2, 'github: a removed file is removed from the branch');
     // a publish that stops before GitHub's commit sends the same files again next time
     file_put_contents("$work/site/assets/retry.txt", 'retry me');
-    $gh->failCommits = 1;
+    $gh->failCommits = 4;   // it tries again a few times
     throws(static fn () => $ghDeployer->run($gid), 'github: a failed commit stops the publish');
     check(!isset(($targets->manifest($gid)['files'] ?? [])['assets/retry.txt']), 'github: files not committed are not counted as sent');
     $ghDeployer->run($gid);
     check(($gh->files('gh-pages')['assets/retry.txt'] ?? '') === 'retry me', 'github: the next publish sends them');
     unlink("$work/site/assets/retry.txt");
     $targets->delete($gid, $sec);
+    // text files travel in the tree, a hundred at a time; only pictures and the like are requests of their own
+    $many = "$work/site/assets/many";
+    Files::ensureDir($many);
+    for ($i = 0; $i < 230; $i++) {
+        file_put_contents("$many/$i.txt", "text árvíz $i");
+    }
+    for ($i = 0; $i < 30; $i++) {
+        file_put_contents("$many/$i.bin", "\0\xff binary " . ($i % 29));
+    }
+    [$gh->empty, $gh->refs, $gh->commits, $gh->trees, $gh->calls, $gh->blobPosts] = [false, [], [], [], 0, 0];
+    $mid = $targets->save(null, 'github', 'Many', ['repo' => 'acme/site', 'branch' => '', 'token' => 't'], $sec);
+    $gh->failCommits = 4;
+    throws(static fn () => $ghDeployer->run($mid), 'github: a big first publish that stops at the end');
+    $sentBlobs = $gh->blobPosts;
+    check($sentBlobs >= 29 && $sentBlobs < 60 && $gh->calls < 130, "github: few requests for 260 files more ($gh->calls, $sentBlobs blobs)");
+    [$gh->blobPosts, $gh->calls] = [0, 0];
+    $m1 = $ghDeployer->run($mid);
+    check($gh->blobPosts === 0, 'github: pictures that arrived before it stopped are not sent again');
+    $files = $gh->files('gh-pages');
+    check(count($files) === $m1['files'] + 2 && $files['assets/many/7.bin'] === "\0\xff binary 7" && $files['assets/many/29.bin'] === "\0\xff binary 0" && $files['assets/many/200.txt'] === 'text árvíz 200', 'github: every file arrives as it is');
+    // Publish everything: compared with the branch itself
+    $targets->saveManifest($mid, [], true);
+    [$gh->calls, $n] = [0, count($gh->commits)];
+    $ghDeployer->run($mid);
+    check(count($gh->commits) === $n && $gh->calls <= 5, "github: publishing everything sends nothing that is there already ($gh->calls requests)");
+    // GitHub asks to slow down: wait as long as it says, then go on; give up when it goes on
+    file_put_contents("$many/new.bin", "\0\xfe new");
+    $gh->slowDown = 1;
+    $slept->exchangeArray([]);
+    $ghDeployer->run($mid);
+    check(array_map('intval', $slept->getArrayCopy()) === [7] && isset($gh->files('gh-pages')['assets/many/new.bin']), 'github: waits when GitHub says so, then goes on');
+    file_put_contents("$many/new2.bin", "\0\xfe new2");
+    $gh->slowDown = 99;
+    throws(static fn () => $ghDeployer->run($mid), 'github: a limit that stays stops the publish');
+    check(str_contains((string) ($ghDeployer->status()->read()['error'] ?? ''), 'asks for a break'), 'github: and says to wait');
+    $gh->slowDown = 0;
+    $targets->delete($mid, $sec);
+    Files::removeDir($many);
+
+    // the client that keeps connections open, with a real server
+    $srv = "$tmp/http";
+    Files::ensureDir($srv);
+    file_put_contents("$srv/i.php", '<?php usleep(200000); if (isset($_GET["r"])) { header("Retry-After: 9"); http_response_code(429); } echo $_SERVER["REQUEST_METHOD"], $_GET["n"] ?? "", file_get_contents("php://input");');
+    $sock = stream_socket_server('tcp://127.0.0.1:0');
+    $httpPort = (int) substr((string) strrchr((string) stream_socket_get_name($sock, false), ':'), 1);
+    fclose($sock);
+    $proc = proc_open([PHP_BINARY, '-n', '-S', "127.0.0.1:$httpPort", '-t', $srv], [1 => ['file', "$srv/out", 'w'], 2 => ['file', "$srv/err", 'w']], $pipes);
+    for ($i = 0; $i < 100 && !($up = @fsockopen('127.0.0.1', $httpPort)); $i++) { usleep(50000); }
+    $web = new \LouDesktop\Deploy\KeepAliveHttp(10, httpsOnly: false);
+    $url = "http://127.0.0.1:$httpPort/i.php";
+    $answers = $web->all(array_map(static fn (int $n): array => ['POST', "$url?n=$n", [], "-body$n"], range(0, 9)));
+    check(array_column($answers, 'body') === array_map(static fn (int $n): string => "POST$n-body$n", range(0, 9)), 'http: ten requests at once, answers in order');
+    $r = $web->request('GET', "$url?r=1");
+    check($r['status'] === 429 && ($r['retryAfter'] ?? 0) === 9, 'http: Retry-After is read');
+    check($web->request('HEAD', $url) === ['status' => 200, 'body' => ''], 'http: HEAD');
+    proc_terminate($proc);
+    proc_close($proc);
+    throws(static fn () => $web->request('GET', $url), 'http: a server that is gone');
+    throws(static fn () => (new \LouDesktop\Deploy\KeepAliveHttp())->request('GET', $url), 'http: only https by default');
+
+    // owner.github.io/repository/: one folder down
+    $appAt = static function (string $base) use ($tmp): \Lou\App {
+        $root = "$tmp/app-" . substr(sha1($base), 0, 8);
+        Files::ensureDir("$root/site");
+        file_put_contents("$root/site/config.php", '<?php return ' . var_export(['base_url' => $base], true) . ';');
+        return new \Lou\App($root);
+    };
+    $subOf = static fn (string $repo, string $base = 'https://example.com', string $type = 'github'): ?\LouDesktop\Deploy\SubFolder => \LouDesktop\Deploy\SubFolder::for(['type' => $type, 'settings' => ['repo' => $repo]], $appAt($base));
+    check($subOf('acme/acme.github.io') === null && $subOf('acme/site', 'https://www.acme.test') === null && $subOf('acme/site', type: 'ftp') === null, 'subfolder: not for owner.github.io, a domain of its own or another host');
+    $sub = $subOf('Acme/site');
+    check($sub?->prefix === '/site' && $subOf('acme/site', 'https://acme.github.io')?->prefix === '/site', 'subfolder: the repository name');
+    $html = '<a class="x" href="/en/">a > b href="/no/"</a><img alt="a > b" src=\'/assets/a.webp?v=1\' srcset="/assets/a-400.webp 400w, /assets/a.webp 800w"><a href="//cdn.test/x"></a><a href="/"></a>'
+        . '<form action="/en/search/"></form><p data-search="/_lou/search/en.index.json"></p><meta http-equiv="refresh" content="0; url=/new/"><link rel="canonical" href="https://example.com/en/"><a href="https://example.community/">x</a>';
+    check($sub->contents('x/index.html', $html) === '<a class="x" href="/site/en/">a > b href="/no/"</a><img alt="a > b" src=\'/site/assets/a.webp?v=1\' srcset="/site/assets/a-400.webp 400w, /site/assets/a.webp 800w"><a href="//cdn.test/x"></a><a href="/site/"></a>'
+        . '<form action="/site/en/search/"></form><p data-search="/site/_lou/search/en.index.json"></p><meta http-equiv="refresh" content="0; url=/site/new/"><link rel="canonical" href="https://acme.github.io/site/en/"><a href="https://example.community/">x</a>', 'subfolder: pages');
+    check($sub->contents('a.css', '@import "/assets/b.css";a{src:url(/assets/f.woff2),url("/assets/g.woff2"),url(../h.png),url(data:image/png;base64,/9j)}') === '@import "/site/assets/b.css";a{src:url(/site/assets/f.woff2),url("/site/assets/g.woff2"),url(../h.png),url(data:image/png;base64,/9j)}', 'subfolder: styles');
+    check($sub->contents('_lou/search/en.index.json', '{"v":1,"mode":"shards","base":"/_lou/search/en-1/","pages":[["/en/","Á/b","/x"]]}') === '{"v":1,"mode":"shards","base":"/site/_lou/search/en-1/","pages":[["/site/en/","Á/b","/x"]]}', 'subfolder: the search index');
+    [$gh->empty, $gh->refs, $gh->commits, $gh->trees] = [false, [], [], []];
+    $cssFile = $copy->app()->siteDir . '/assets/css/site.css';
+    $cssBefore = hash_file('sha256', $cssFile);
+    $sid = $targets->save(null, 'github', 'Sub', ['repo' => 'acme/site', 'branch' => '', 'token' => 't'], $sec);
+    (new \Lou\Build\Builder($copy->app()))->build();
+    $local = new \LouDesktop\Deploy\LocalFiles($copy->app());
+    $expect = $local->forTarget($local->hashes() ?? [], $targets->get($sid));
+    $s1 = $ghDeployer->run($sid);
+    check(str_contains($gh->files('gh-pages')['index.html'], 'href="/site/') && !preg_match('#(href|src)="/(?!site/|/)#', $gh->files('gh-pages')['index.html']), 'subfolder: the published pages link inside the folder');
+    check(hash_file('sha256', $cssFile) === $cssBefore, "subfolder: the site's own files stay as they are");
+    check(\LouDesktop\Deploy\LocalFiles::changes($expect, $targets->manifest($sid)['files'] ?? [])['send'] <= 1, 'subfolder: the number on the button matches');
+    $targets->delete($sid, $sec);
     // a repository just made on GitHub, without a single file
     foreach (['' => 'gh-pages', 'main' => 'main'] as $setting => $branch) {
         [$gh->empty, $gh->refs, $gh->commits, $gh->trees] = [true, [], [], []];
