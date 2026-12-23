@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace LouLocal\Publish;
 
+use Lou\Plugin\AdminContext;
 use Lou\Plugin\Registry;
+use LouDesktop\Deploy\Targets;
 
 /**
  * Lou Desktop's own screens in Lou's admin: Publish, and "Keep history with the site" (from the app's File menu). Lou Desktop installs it into every working copy (local-plugins/) and
@@ -20,5 +22,6 @@ final class Plugin implements \Lou\Plugin\Plugin
             $r->adminRoute($method, $route, AdminPages::class, 'editor');
         }
         $r->menuItem('publish', 'Publish to the web', 'ext', 'editor', ['publish-target', 'publish-status']);
+        $r->publishedAt(static fn (AdminContext $a): ?string => (new Targets($a->app()->root))->publishedAt($a->app()));   // the top bar's link to the published site
     }
 }

@@ -24,6 +24,8 @@ files to any web host.
   were changed or deleted by other means.
 - GitHub Pages: works at owner.github.io/repository/ too, starts with a new and empty repository, and is quick: pages
   and styles travel a hundred at a time, pictures several at once. Its card says which address the site has there.
+  A domain of your own is a setting of that place: a site address in Settings alone never redirects GitHub's one.
+- The top bar links to the copy on this computer and to the published site.
 - The host gets its settings too: on Netlify and Cloudflare Pages the security headers and real redirects (_headers,
   _redirects); on Apache web hosts, with a tick box, the same in .htaccess plus the site's own not-found page.
 - File → Keep history with the site…: the change history can travel in the .lou file (or the site's folder), so earlier

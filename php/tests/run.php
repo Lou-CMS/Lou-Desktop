@@ -600,14 +600,14 @@ try {
             return $out;
         }
     };
-    $gid = $targets->save(null, 'github', 'Pages', ['repo' => 'acme/site', 'branch' => '', 'token' => 'github_pat_secret'], $sec);
+    $gid = $targets->save(null, 'github', 'Pages', ['repo' => 'acme/site', 'branch' => '', 'domain' => ' https://WWW.example.org/ ', 'token' => 'github_pat_secret'], $sec);
     check(!str_contains((string) file_get_contents("$work/.lou/targets.json"), 'github_pat'), 'github: the token is not in targets.json');
     $slept = new ArrayObject();
-    $ghDeployer = new Deployer($copy, $sec, static fn (array $t, Secrets $s): Transport => Deployer::transport($t, $s, null, 'www.example.org', $gh, static function (float $s) use ($slept): void { $slept->append($s); }));
+    $ghDeployer = new Deployer($copy, $sec, static fn (array $t, Secrets $s): Transport => Deployer::transport($t, $s, null, $gh, static function (float $s) use ($slept): void { $slept->append($s); }));
     $g1 = $ghDeployer->run($gid);
     $onBranch = $gh->files('gh-pages');
     check($g1['sent'] === $g1['files'] && isset($onBranch['index.html']) && count($onBranch) === $g1['files'] + 2, 'github: the first publish is one commit with every file on gh-pages');
-    check(isset($onBranch['.nojekyll']) && ($onBranch['CNAME'] ?? '') === "www.example.org\n", 'github: .nojekyll (keeps _ folders) and CNAME for the site address');
+    check(isset($onBranch['.nojekyll']) && ($onBranch['CNAME'] ?? '') === "www.example.org\n", 'github: .nojekyll (keeps _ folders) and CNAME for the target\'s own domain');
     check($gh->token === 'Bearer github_pat_secret', 'github: the token from the keychain is sent');
     $before = count($gh->commits);
     Files::ensureDir("$work/site/assets/extra");
@@ -628,6 +628,12 @@ try {
     $ghDeployer->run($gid);
     check(($gh->files('gh-pages')['assets/retry.txt'] ?? '') === 'retry me', 'github: the next publish sends them');
     unlink("$work/site/assets/retry.txt");
+    // the domain taken out again: GitHub must stop sending visitors there
+    $targets->save($gid, 'github', 'Pages', ['repo' => 'acme/site', 'branch' => '', 'domain' => '', 'token' => ''], $sec);
+    check($targets->manifest($gid) !== null, 'github: another domain is still the same place');
+    $ghDeployer->run($gid);
+    $files = $gh->files('gh-pages');
+    check(!isset($files['CNAME']) && str_contains($files['index.html'], 'href="/site/'), 'github: without a domain, no CNAME, and links for owner.github.io/site/');
     $targets->delete($gid, $sec);
     // text files travel in the tree, a hundred at a time; only pictures and the like are requests of their own
     $many = "$work/site/assets/many";
@@ -648,7 +654,7 @@ try {
     $m1 = $ghDeployer->run($mid);
     check($gh->blobPosts === 0, 'github: pictures that arrived before it stopped are not sent again');
     $files = $gh->files('gh-pages');
-    check(count($files) === $m1['files'] + 2 && $files['assets/many/7.bin'] === "\0\xff binary 7" && $files['assets/many/29.bin'] === "\0\xff binary 0" && $files['assets/many/200.txt'] === 'text árvíz 200', 'github: every file arrives as it is');
+    check(count($files) === $m1['files'] + 1 && !isset($files['CNAME']) && $files['assets/many/7.bin'] === "\0\xff binary 7" && $files['assets/many/29.bin'] === "\0\xff binary 0" && $files['assets/many/200.txt'] === 'text árvíz 200', 'github: every file arrives as it is');
     // Publish everything: compared with the branch itself
     $targets->saveManifest($mid, [], true);
     [$gh->calls, $n] = [0, count($gh->commits)];
@@ -697,10 +703,16 @@ try {
         return new \Lou\App($root);
     };
     $subOf = static fn (string $repo, string $base = 'https://example.com', string $type = 'github'): ?\LouDesktop\Deploy\SubFolder => \LouDesktop\Deploy\SubFolder::for(['type' => $type, 'settings' => ['repo' => $repo]], $appAt($base));
-    check($subOf('acme/acme.github.io') === null && $subOf('acme/site', 'https://www.acme.test') === null && $subOf('acme/site', type: 'ftp') === null, 'subfolder: not for owner.github.io, a domain of its own or another host');
+    check($subOf('acme/acme.github.io') === null && \LouDesktop\Deploy\SubFolder::for(['type' => 'github', 'settings' => ['repo' => 'acme/site', 'domain' => 'www.acme.test']], $appAt('https://www.acme.test')) === null && $subOf('acme/site', type: 'ftp') === null, 'subfolder: not for owner.github.io, a domain of its own or another host');
     $seenAt = static fn (string $repo, string $base = 'https://example.com', string $type = 'github'): ?string => \LouDesktop\Deploy\SubFolder::address(['type' => $type, 'settings' => ['repo' => $repo]], $appAt($base));
-    check($seenAt('Acme/Site') === 'https://acme.github.io/Site/' && $seenAt('acme/acme.github.io') === 'https://acme.github.io/' && $seenAt('acme/site', 'https://www.acme.test') === 'https://www.acme.test/'
+    check($seenAt('Acme/Site') === 'https://acme.github.io/Site/' && $seenAt('acme/acme.github.io') === 'https://acme.github.io/' && $seenAt('acme/site', 'https://www.acme.test') === 'https://acme.github.io/site/'
         && $seenAt('acme/site', 'https://acme.github.io') === 'https://acme.github.io/site/' && $seenAt('acme/site', type: 'ftp') === null, 'subfolder: the address the site has on GitHub Pages');
+    $second = $subOf('acme/site', 'https://www.acme.test');
+    check($second?->contents('index.html', '<a href="/a/"></a><link rel="canonical" href="https://www.acme.test/a/">') === '<a href="/site/a/"></a><link rel="canonical" href="https://www.acme.test/a/">', 'subfolder: a second copy of a site with its own domain works there, and still names the real one as canonical');
+    check(\LouDesktop\Deploy\GitHubPagesTransport::check('acme/site', '', 'www.acme.test/x') !== null && \LouDesktop\Deploy\GitHubPagesTransport::check('acme/site', '', 'acme.github.io') !== null && \LouDesktop\Deploy\GitHubPagesTransport::check('acme/site', '', 'www.acme.test') === null, 'github: the domain is checked');
+    $seenAs = static fn (string $type, array $settings): ?string => \LouDesktop\Deploy\Targets::address(['type' => $type, 'settings' => $settings], $appAt('https://example.com'));
+    check($seenAs('github', ['repo' => 'acme/site', 'domain' => 'www.acme.test']) === 'https://www.acme.test/' && $seenAs('netlify', ['site' => 'acme']) === 'https://acme.netlify.app/'
+        && $seenAs('cloudflare', ['project' => 'acme']) === 'https://acme.pages.dev/' && $seenAs('cloudflare', ['project' => 'acme', 'branch' => 'x']) === null && $seenAs('ftp', ['host' => 'x']) === null, 'targets: the web address, where the target says it');
     $sub = $subOf('Acme/site');
     check($sub?->prefix === '/site' && $subOf('acme/site', 'https://acme.github.io')?->prefix === '/site', 'subfolder: the repository name');
     $html = '<a class="x" href="/en/">a > b href="/no/"</a><img alt="a > b" src=\'/assets/a.webp?v=1\' srcset="/assets/a-400.webp 400w, /assets/a.webp 800w"><a href="//cdn.test/x"></a><a href="/"></a>'
@@ -709,6 +721,12 @@ try {
         . '<form action="/site/en/search/"></form><p data-search="/site/_lou/search/en.index.json"></p><meta http-equiv="refresh" content="0; url=/site/new/"><link rel="canonical" href="https://acme.github.io/site/en/"><a href="https://example.community/">x</a>', 'subfolder: pages');
     check($sub->contents('a.css', '@import "/assets/b.css";a{src:url(/assets/f.woff2),url("/assets/g.woff2"),url(../h.png),url(data:image/png;base64,/9j)}') === '@import "/site/assets/b.css";a{src:url(/site/assets/f.woff2),url("/site/assets/g.woff2"),url(../h.png),url(data:image/png;base64,/9j)}', 'subfolder: styles');
     check($sub->contents('_lou/search/en.index.json', '{"v":1,"mode":"shards","base":"/_lou/search/en-1/","pages":[["/en/","Á/b","/x"]]}') === '{"v":1,"mode":"shards","base":"/site/_lou/search/en-1/","pages":[["/site/en/","Á/b","/x"]]}', 'subfolder: the search index');
+    $pubApp = $appAt('https://acme.github.io');
+    $pub = new \LouDesktop\Deploy\Targets($pubApp->root);
+    check($pub->publishedAt($pubApp) === null, 'published address: nothing published, so Settings says it');
+    [$p1, $p2] = [$pub->save(null, 'github', 'A', ['repo' => 'acme/site', 'token' => 't'], $sec), $pub->save(null, 'netlify', 'B', ['site' => 'acme', 'token' => 't'], $sec)];
+    $pub->saveManifest($p1, [], true);
+    check($pub->publishedAt($pubApp) === 'https://acme.github.io/site/' && $pub->publishedAt($appAt('https://www.acme.test')) === null, 'published address: the last place published to, unless Settings has the real one');
     [$gh->empty, $gh->refs, $gh->commits, $gh->trees] = [false, [], [], []];
     $cssFile = $copy->app()->siteDir . '/assets/css/site.css';
     $cssBefore = hash_file('sha256', $cssFile);
@@ -727,7 +745,7 @@ try {
         $eid = $targets->save(null, 'github', 'New', ['repo' => 'acme/site', 'branch' => $setting, 'token' => 't'], $sec);
         $e = $ghDeployer->run($eid);
         $files = $gh->files($branch);
-        check($e['sent'] === $e['files'] && isset($files['index.html']) && count($files) === $e['files'] + 2 && !isset($files['README.md']), "github: an empty repository gets its first commit, then the site on $branch");
+        check($e['sent'] === $e['files'] && isset($files['index.html']) && count($files) === $e['files'] + 1 && !isset($files['README.md']), "github: an empty repository gets its first commit, then the site on $branch");
         check(($branch === 'main') === !isset($gh->files('main')['README.md']), "github: a README on the default branch only when the site isn't there ($branch)");
         check($ghDeployer->run($eid)['sent'] === 0, "github: and the next publish sends nothing ($branch)");
         $targets->delete($eid, $sec);
@@ -787,7 +805,7 @@ try {
         }
     };
     $nid = $targets->save(null, 'netlify', 'Netlify', ['site' => 'example-site', 'token' => 'nfp_secret'], $sec);
-    $nfDeployer = new Deployer($copy, $sec, static fn (array $t, Secrets $s): Transport => Deployer::transport($t, $s, null, '', $nf, $noSleep));
+    $nfDeployer = new Deployer($copy, $sec, static fn (array $t, Secrets $s): Transport => Deployer::transport($t, $s, null, $nf, $noSleep));
     $n1 = $nfDeployer->run($nid);
     check($nf->token === 'Bearer nfp_secret' && count($nf->live) === $n1['files'] && ($nf->live['/index.html'] ?? '') !== '', 'netlify: the first publish is a deploy with every file');
     check($n1['sent'] === count(array_unique(array_keys($nf->store))) && $n1['sent'] <= $n1['files'], 'netlify: files with the same contents are uploaded once');
@@ -879,7 +897,7 @@ try {
         }
     };
     $cid = $targets->save(null, 'cloudflare', 'Cloudflare', ['account' => '0123456789ABCDEF0123456789abcdef', 'project' => 'example-site', 'branch' => '', 'token' => 'cf_token'], $sec);
-    $cfDeployer = new Deployer($copy, $sec, static fn (array $t, Secrets $s): Transport => Deployer::transport($t, $s, null, '', $cf, $noSleep));
+    $cfDeployer = new Deployer($copy, $sec, static fn (array $t, Secrets $s): Transport => Deployer::transport($t, $s, null, $cf, $noSleep));
     $c1 = $cfDeployer->run($cid);
     $live = $cf->live();
     check($cf->project && count($live) === $c1['files'] - 1 && !isset($live['/_headers']) && str_contains(end($cf->deployments)['headers'], 'Content-Security-Policy') && str_contains($live['/index.html'] ?? '', '<html'), 'cloudflare: the project is made and the first deployment has every file, and _headers beside them');
@@ -958,7 +976,7 @@ try {
         }
     };
     $lid = $targets->save(null, 'gitlab', 'GitLab', ['project' => 'acme/site', 'url' => 'https://gitlab.example.com/', 'branch' => '', 'token' => 'glpat-secret'], $sec);
-    $glDeployer = new Deployer($copy, $sec, static fn (array $t, Secrets $s): Transport => Deployer::transport($t, $s, null, '', $gl, $noSleep));
+    $glDeployer = new Deployer($copy, $sec, static fn (array $t, Secrets $s): Transport => Deployer::transport($t, $s, null, $gl, $noSleep));
     $l1 = $glDeployer->run($lid);
     $pub = array_filter($gl->files, static fn (string $p): bool => str_starts_with($p, 'public/'), ARRAY_FILTER_USE_KEY);
     check($gl->token === 'glpat-secret' && count($pub) === $l1['files'] && isset($pub['public/index.html']) && count($gl->commits) === 1, 'gitlab: the first publish is one commit with every file in public/');

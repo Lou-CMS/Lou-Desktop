@@ -47,8 +47,9 @@ final class Targets
             'htaccess' => ['Settings for an Apache web host (.htaccess)', 'bool', false, 'Most web hosts use Apache or LiteSpeed. Adds the site\'s own not-found page, real redirects and security headers. A .htaccess file that is there already is kept as .htaccess.before-lou. If the site shows a server error afterwards, untick this and publish again.', true],
         ]],
         'github' => ['label' => 'GitHub Pages', 'settings' => [
-            'repo'   => ['Repository', 'text', true, 'owner/name, for example acme/example-site. It may be new and empty. After the first publish, choose "Deploy from a branch" and the branch below in the repository\'s Settings → Pages. The site is then at owner.github.io/name/, or at your own domain if that is the site address in Settings.'],
+            'repo'   => ['Repository', 'text', true, 'owner/name, for example acme/example-site. It may be new and empty. After the first publish, choose "Deploy from a branch" and the branch below in the repository\'s Settings → Pages. The site is then at owner.github.io/name/.'],
             'branch' => ['Branch', 'text', false, 'Leave empty for gh-pages. Each publish is one commit on it.'],
+            'domain' => ['Domain', 'text', false, 'Leave empty for the address at github.io. Only for a domain of your own that points to GitHub Pages, for example www.example.com.'],
             'token'  => ['Access token', 'secret', true, 'A fine-grained personal access token for this repository only, with Contents: read and write (github.com → Settings → Developer settings).'],
         ]],
         'gitlab' => ['label' => 'GitLab Pages', 'settings' => [
@@ -130,6 +131,9 @@ final class Targets
             if ($required && $value === '') {
                 throw new DeployException("$label is needed.");
             }
+            if ($field === 'domain') {   // an address pasted from the browser is fine too
+                $value = strtolower((string) preg_replace('#^https?://|/+$#i', '', $value));
+            }
             $settings[$field] = $value;
         }
         if ($type === 'sftp' && trim((string) ($input['password'] ?? '')) === '' && trim((string) ($input['private_key'] ?? '')) === ''
@@ -149,7 +153,7 @@ final class Targets
             throw new DeployException($problem);
         }
         // another server, folder or project holds nothing of this site yet: what was sent to the old one doesn't count
-        $place = static fn (array $s): array => array_diff_key($s, self::KEPT, ['secure' => true, 'htaccess' => true]);
+        $place = static fn (array $s): array => array_diff_key($s, self::KEPT, ['secure' => true, 'htaccess' => true, 'domain' => true]);
         if (isset($all[$id]) && $place($all[$id]['settings']) != $place($settings)) {
             @unlink($this->manifestFile($id));
         }
@@ -227,6 +231,38 @@ final class Targets
             'cloudflare' => $str('project') . '.pages.dev' . ($str('branch') !== '' ? ' (' . $str('branch') . ')' : ''),
             default => '',
         };
+    }
+
+    /** The web address of the site at a target, where the target alone says it (GitHub Pages, Netlify, Cloudflare Pages). @param array<string, mixed> $target */
+    public static function address(array $target, \Lou\App $app): ?string
+    {
+        return match ($target['type'] ?? '') {
+            'github' => SubFolder::address($target, $app),
+            'netlify' => 'https://' . self::where($target) . '/',
+            'cloudflare' => ($target['settings']['branch'] ?? '') === '' ? 'https://' . self::where($target) . '/' : null,
+            default => null,
+        };
+    }
+
+    /**
+     * Where the published site is, when Settings doesn't say (no site address there, or one at github.io, which can't
+     * name the repository's folder): the address of the target published to last. Null: go by Settings.
+     */
+    public function publishedAt(\Lou\App $app): ?string
+    {
+        $host = strtolower((string) parse_url((string) $app->config['base_url'], PHP_URL_HOST));
+        if ($app->baseUrlConfigured() && !str_ends_with($host, '.github.io')) {
+            return null;
+        }
+        [$last, $address] = ['', null];
+        foreach ($this->all() as $id => $t) {
+            $at = (string) ($this->manifest($id)['at'] ?? '');
+            $url = $at > $last ? self::address($t, $app) : null;
+            if ($url !== null) {
+                [$last, $address] = [$at, $url];
+            }
+        }
+        return $address;
     }
 
     public static function validId(mixed $id): bool

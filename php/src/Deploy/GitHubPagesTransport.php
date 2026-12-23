@@ -17,7 +17,8 @@ use Lou\Http\HttpClient;
  * and pictures an earlier publish sent before it stopped.
  *
  * The branch gets a .nojekyll file (else GitHub's Jekyll would drop folders starting with "_", such as Lou's _lou/)
- * and, for a site address of its own, a CNAME file with that host.
+ * and, when the target has a domain of its own, a CNAME file with it. Without one there is no CNAME: GitHub would send
+ * every visitor of owner.github.io/repository/ to that domain.
  */
 final class GitHubPagesTransport implements CommitsAtClose
 {
@@ -49,7 +50,7 @@ final class GitHubPagesTransport implements CommitsAtClose
         private readonly string $repo,
         private readonly string $branch,
         private readonly string $token,
-        private readonly string $siteHost = '',
+        private readonly string $domain = '',
         ?\Closure $sleep = null,
     ) {
         $this->sleep = $sleep ?? static function (float $s): void {
@@ -57,13 +58,16 @@ final class GitHubPagesTransport implements CommitsAtClose
         };
     }
 
-    public static function check(string $repo, string $branch): ?string
+    public static function check(string $repo, string $branch, string $domain = ''): ?string
     {
         if (!preg_match('#^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$#', $repo)) {
             return 'Give the repository as owner/name, for example acme/example-site.';
         }
         if ($branch !== '' && !preg_match('#^[A-Za-z0-9._/-]+$#', $branch)) {
             return 'That is not a branch name.';
+        }
+        if ($domain !== '' && (!preg_match('/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*$/i', $domain) || str_ends_with($domain, '.github.io'))) {
+            return 'Give a domain of your own without a path, for example www.example.com, or leave it empty.';
         }
         return null;
     }
@@ -218,8 +222,10 @@ final class GitHubPagesTransport implements CommitsAtClose
             return;
         }
         $extra = [['.nojekyll', '']];
-        if ($this->siteHost !== '' && !str_ends_with($this->siteHost, '.github.io')) {
-            $extra[] = ['CNAME', $this->siteHost . "\n"];
+        if ($this->domain !== '') {
+            $extra[] = ['CNAME', $this->domain . "\n"];
+        } elseif (isset($this->existing['CNAME'])) {
+            $this->delete('CNAME');
         }
         $this->sendBinary();
         foreach ($extra as [$path, $content]) {

@@ -29,15 +29,13 @@ final class SubFolder
     public static function for(array $target, App $app): ?self
     {
         [$owner, $name] = explode('/', (string) ($target['settings']['repo'] ?? '')) + ['', ''];
-        if (($target['type'] ?? '') !== 'github' || $name === '' || strcasecmp($name, "$owner.github.io") === 0) {
-            return null;
+        if (($target['type'] ?? '') !== 'github' || $name === '' || strcasecmp($name, "$owner.github.io") === 0 || ($target['settings']['domain'] ?? '') !== '') {
+            return null;   // at the top of its domain
         }
         $base = rtrim((string) $app->config['base_url'], '/');
         $host = strtolower((string) parse_url($base, PHP_URL_HOST));
-        if ($app->baseUrlConfigured() && !str_ends_with($host, '.github.io')) {
-            return null;   // its own domain: the site is at the top of it
-        }
         $to = 'https://' . strtolower($owner) . '.github.io';
+        // a site address elsewhere is the real site, and this is a second copy of it: its full addresses keep naming the real one
         return new self("/$name", $app->baseUrlConfigured() && $host !== strtolower("$owner.github.io") ? '' : $base, "$to/$name");
     }
 
@@ -48,9 +46,8 @@ final class SubFolder
         if (($target['type'] ?? '') !== 'github' || $owner === '') {
             return null;
         }
-        $base = rtrim((string) $app->config['base_url'], '/');
-        $own = $app->baseUrlConfigured() && !str_ends_with(strtolower((string) parse_url($base, PHP_URL_HOST)), '.github.io');
-        return $own ? "$base/" : (self::for($target, $app)?->to ?? 'https://' . strtolower($owner) . '.github.io') . '/';
+        $domain = (string) ($target['settings']['domain'] ?? '');
+        return $domain !== '' ? "https://$domain/" : (self::for($target, $app)?->to ?? 'https://' . strtolower($owner) . '.github.io') . '/';
     }
 
     /** What the result depends on besides the build. */

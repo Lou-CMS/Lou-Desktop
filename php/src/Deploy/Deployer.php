@@ -38,8 +38,7 @@ final class Deployer
     ) {
         $this->make = $make !== null
             ? fn (array $t): Transport => $make($t, $this->secrets)
-            : fn (array $t): Transport => self::transport($t, $this->secrets, $this->targets(),
-                $this->copy->app()->baseUrlConfigured() ? (string) parse_url((string) $this->copy->app()->config['base_url'], PHP_URL_HOST) : '');
+            : fn (array $t): Transport => self::transport($t, $this->secrets, $this->targets());
     }
 
     public function targets(): Targets
@@ -59,7 +58,7 @@ final class Deployer
             'folder' => FolderTransport::check((string) ($settings['path'] ?? '')),
             'zip'    => ZipTransport::check((string) ($settings['path'] ?? '')),
             'ftp', 'sftp' => self::serverProblem($settings),
-            'github' => GitHubPagesTransport::check((string) ($settings['repo'] ?? ''), (string) ($settings['branch'] ?? '')),
+            'github' => GitHubPagesTransport::check((string) ($settings['repo'] ?? ''), (string) ($settings['branch'] ?? ''), (string) ($settings['domain'] ?? '')),
             'gitlab' => GitLabPagesTransport::check((string) ($settings['url'] ?? ''), (string) ($settings['project'] ?? ''), (string) ($settings['branch'] ?? '')),
             'netlify' => NetlifyTransport::check((string) ($settings['site'] ?? '')),
             'cloudflare' => CloudflarePagesTransport::check((string) ($settings['account'] ?? ''), (string) ($settings['project'] ?? ''), (string) ($settings['branch'] ?? '')),
@@ -86,7 +85,7 @@ final class Deployer
      * @param ?Targets $targets where the transport may write back what it learns (an SFTP host key)
      * @param ?\Closure(float): void $sleep for tests: the pause between tries and status checks
      */
-    public static function transport(array $target, Secrets $secrets, ?Targets $targets = null, string $siteHost = '', ?HttpClient $http = null, ?\Closure $sleep = null): Transport
+    public static function transport(array $target, Secrets $secrets, ?Targets $targets = null, ?HttpClient $http = null, ?\Closure $sleep = null): Transport
     {
         $s = $target['settings'];
         $id = (string) $target['id'];
@@ -103,7 +102,7 @@ final class Deployer
                     $targets?->remember($id, 'host_key', $fp);
                 }),
             'github' => new GitHubPagesTransport($http ?? new KeepAliveHttp(60), (string) $s['repo'],
-                ($s['branch'] ?? '') !== '' ? (string) $s['branch'] : 'gh-pages', $secret('token'), $siteHost, $sleep),
+                ($s['branch'] ?? '') !== '' ? (string) $s['branch'] : 'gh-pages', $secret('token'), (string) ($s['domain'] ?? ''), $sleep),
             'gitlab' => new GitLabPagesTransport($http ?? new KeepAliveHttp(120), (string) ($s['url'] ?? ''), (string) $s['project'],
                 (string) ($s['branch'] ?? ''), $secret('token'), $sleep),
             'netlify' => new NetlifyTransport($http ?? new KeepAliveHttp(120), (string) $s['site'], $secret('token'), $sleep),
