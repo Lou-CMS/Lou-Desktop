@@ -17,9 +17,24 @@
     </div>
   </header>
   <div class="actions">
-    <button type="button" id="new">New site</button>
+    <button type="button" id="new" aria-expanded="false" aria-controls="starters">New site</button>
     <button type="button" id="open" class="secondary">Open a site…</button>
   </div>
+  <section id="starters" aria-labelledby="starters-title" hidden>
+    <h2 id="starters-title">Start from</h2>
+    <div class="starters">
+      <button type="button" data-starter="example">
+        <svg viewBox="0 0 240 110" aria-hidden="true"><path d="M14 14h30v6H14z" opacity=".7"/><path d="M156 15h70v5h-70z" opacity=".35"/><path d="M14 32h212v36H14z" opacity=".18"/><path d="M14 76h66v22H14zM87 76h66v22H87zM160 76h66v22h-66z" opacity=".12"/></svg>
+        <strong>Company site</strong>
+        <span>Home, about, services and contact pages. English and Hungarian.</span>
+      </button>
+      <button type="button" data-starter="blog">
+        <svg viewBox="0 0 240 110" aria-hidden="true"><path d="M0 0h62v110H0z" opacity=".1"/><path d="M12 16h36v6H12zM78 16h26v7H78z" opacity=".7"/><path d="M78 36h92v5H78zM78 54h70v5H78zM78 72h104v5H78zM78 90h60v5H78z" opacity=".55"/><path d="M12 30h28v5H12zM12 40h20v5H12zM206 36h20v5h-20zM206 54h20v5h-20zM206 72h20v5h-20zM206 90h20v5h-20z" opacity=".35"/></svg>
+        <strong>Blog</strong>
+        <span>Text only: a home page with the latest posts, and an about page. English.</span>
+      </button>
+    </div>
+  </section>
   <div id="opening" role="status"></div>
   <div id="cards"></div>
   <section id="recent-box" hidden>

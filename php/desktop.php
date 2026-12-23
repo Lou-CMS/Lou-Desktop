@@ -116,8 +116,10 @@ try {
         case 'export':
             out(['ok' => true] + Export::zip(new WorkingCopy($arg(1)), $arg(2)));
         case 'new':
-            // a release zip has the example site in starters/example, a checkout in site/
-            SiteFile::create(is_dir(LOU_DESKTOP_CORE . '/starters/example') ? LOU_DESKTOP_CORE . '/starters/example' : LOU_DESKTOP_CORE . '/site', $arg(1));
+            // the same starter sites as Lou's web installer; the start window's cards send these ids
+            $starter = $args[2] ?? 'example';
+            $starters = \Lou\Setup\Starters::all(LOU_DESKTOP_CORE);
+            SiteFile::create($starters[$starter]['dir'] ?? throw new \LouDesktop\DesktopException("There is no starter site called $starter."), $arg(1));
             out(['ok' => true, 'file' => $arg(1)]);
         case 'deploy':
             $copy = new WorkingCopy($arg(1));

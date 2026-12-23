@@ -560,11 +560,23 @@ fn release_menu(w: &WebviewWindow) {
 }
 
 fn show_start(app: &AppHandle) {
+    show_start_at(app, "index.html");
+}
+
+/// New site: the start window with its choice of starter sites open.
+fn choose_starter(app: &AppHandle) {
+    if app.get_webview_window(START).is_some() {
+        let _ = app.emit_to(START, "choose-starter", ());
+    }
+    show_start_at(app, "index.html#new-site");
+}
+
+fn show_start_at(app: &AppHandle, page: &str) {
     if let Some(w) = app.get_webview_window(START) {
         let _ = w.set_focus();
         return;
     }
-    let Ok(window) = WebviewWindowBuilder::new(app, START, WebviewUrl::App("index.html".into()))
+    let Ok(window) = WebviewWindowBuilder::new(app, START, WebviewUrl::App(page.into()))
         .title(app_title(app))
         .inner_size(720.0, 560.0)
         .resizable(true)
@@ -782,7 +794,8 @@ fn import_site(app: &AppHandle, zip: &Path) -> Result<(), String> {
     open_site(app, &path)
 }
 
-fn new_site(app: AppHandle) {
+/// `starter`: which site Lou comes with to start from (desktop.php new checks it).
+fn new_site(app: AppHandle, starter: String) {
     std::thread::spawn(move || {
         let picked = app
             .dialog()
@@ -796,7 +809,7 @@ fn new_site(app: AppHandle) {
                 path.set_extension("lou");
             }
             let result = php(&app)
-                .and_then(|p| p.run(&[OsStr::new("new"), path.as_os_str()]))
+                .and_then(|p| p.run(&[OsStr::new("new"), path.as_os_str(), OsStr::new(&starter)]))
                 .and_then(|_| open_site(&app, &path));
             if let Err(e) = result {
                 error(&app, "The site could not be created", &e);
@@ -882,8 +895,8 @@ fn open_dialog(app: AppHandle) {
 }
 
 #[tauri::command]
-fn new_dialog(app: AppHandle) {
-    new_site(app);
+fn new_dialog(app: AppHandle, starter: String) {
+    new_site(app, starter);
 }
 
 #[tauri::command]
@@ -1087,7 +1100,7 @@ fn on_menu(app: &AppHandle, id: &str) {
 fn on_menu_from(app: &AppHandle, id: &str, from: Option<&str>) {
     let site = || from.map(String::from).or_else(|| focused_site(app));
     match id {
-        "new" => new_site(app.clone()),
+        "new" => choose_starter(app),
         "open" => pick_and_open(app.clone()),
         "open-folder" => pick_and_open_folder(app.clone()),
         "save" | "save-as" | "save-folder" | "export" => {

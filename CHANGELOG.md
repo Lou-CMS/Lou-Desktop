@@ -13,6 +13,7 @@ files to any web host.
 
 - Sites are single `.lou` files (double-click to open), or plain folders for sites kept in Git
   (File → Open folder, Save as folder). One window per site.
+- New site starts from a company site or a text-only blog.
 - Import a site zip or a backup from a Lou server; export the website as a zip for any host. A .lou file holds the
   same site/ folder a Lou server uses, so it can be uploaded as the site zip when installing Lou on a server.
 - The same Lou admin as on a server, without logging in. Lou fixes of the bundled line come from Lou's signed

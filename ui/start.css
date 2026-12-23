@@ -22,6 +22,13 @@ h2 { font-size: .8rem; font-weight: 600; letter-spacing: .04em; text-transform: 
 .actions { display: flex; gap: .75rem; flex-wrap: wrap; }
 button { font: inherit; min-height: 2.75rem; padding: .55rem 1.25rem; border-radius: .5rem; border: 1px solid var(--accent); background: var(--accent); color: #fff; cursor: pointer; }
 .actions button:first-child { font-weight: 600; }
+/* New site: the sites to start from */
+.starters { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: .75rem; }
+.starters button { all: unset; box-sizing: border-box; display: flex; flex-direction: column; gap: .15rem; padding: .75rem; border-radius: .6rem; background: var(--card); border: 1px solid var(--line); cursor: pointer; }
+.starters button:hover, .starters button:focus-visible { border-color: var(--link); }
+.starters button:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+.starters svg { width: 100%; margin-bottom: .5rem; border: 1px solid var(--line); border-radius: .4rem; background: var(--bg); fill: currentColor; }
+.starters span { font-size: .85rem; color: var(--muted); }
 .card button { white-space: nowrap; flex: none; }
 button.secondary { background: transparent; color: var(--link); border-color: color-mix(in srgb, var(--link) 55%, transparent); font-weight: 400; }
 button:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
@@ -48,7 +55,7 @@ li.missing .when { color: var(--warn); }
 #opening { display: flex; align-items: center; gap: .9rem; padding: 1rem 1.25rem; border-radius: .65rem; background: var(--card); border: 1px solid var(--line); }
 #opening p { margin: 0; font-size: .92rem; color: var(--muted); }
 #opening .icon { width: 1.25rem; height: 1.25rem; flex: none; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--link); animation: spin 1s linear infinite; }
-body.opening #new, body.opening #open, body.opening #recent button { pointer-events: none; opacity: .6; }
+body.opening #new, body.opening #starters button, body.opening #open, body.opening #recent button { pointer-events: none; opacity: .6; }
 #cards { display: flex; flex-direction: column; gap: .75rem; }
 .card { display: flex; flex-direction: column; gap: .6rem; padding: 1rem 1.25rem; border-radius: .65rem; background: var(--news); border: 1px solid var(--news-line); }
 .card.quiet { background: var(--card); border-color: var(--line); }

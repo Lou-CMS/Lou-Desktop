@@ -1240,6 +1240,14 @@ try {
     check(($n['ok'] ?? false) && is_file("$tmp/From release.lou"), 'core: new site from the downloaded Lou\'s starter ' . ($n['error'] ?? ''));
     putenv('LOU_DESKTOP_UPDATES');
 
+    // new sites start from one of Lou's starter sites
+    $n = $cli('new', "$tmp/My blog.lou", 'blog');
+    check(($n['ok'] ?? false), 'new: a blog ' . ($n['error'] ?? ''));
+    $o = $cli('open', "$tmp/My blog.lou", "$tmp/work-blog");
+    check(($o['ok'] ?? false) && str_contains(json_encode($o), 'Small notes'), 'new: the blog opens ' . json_encode($o));
+    $n = $cli('new', "$tmp/Nothing.lou", '../../site');
+    check(!($n['ok'] ?? true) && !is_file("$tmp/Nothing.lou"), 'new: only starters Lou comes with');
+
     // ---------------------------------------------------------------- the local server, as the app runs it
     $port = (static function (): int {
         $s = stream_socket_server('tcp://127.0.0.1:0');

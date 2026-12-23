@@ -255,7 +255,26 @@ async function showVersions() {
 }
 
 document.getElementById('check').addEventListener('click', check);
-document.getElementById('new').addEventListener('click', () => invoke('new_dialog'));
+// New site (the button, or File → New site): which starter site first, then where to save it
+function chooseStarter(show) {
+  document.getElementById('starters').hidden = !show;
+  document.getElementById('new').setAttribute('aria-expanded', String(show));
+  if (show) document.querySelector('#starters button').focus();
+}
+document.getElementById('new').addEventListener('click', () => chooseStarter(document.getElementById('starters').hidden));
+document.getElementById('starters').addEventListener('click', (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  chooseStarter(false);
+  invoke('new_dialog', { starter: b.dataset.starter });
+});
+document.getElementById('starters').addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  chooseStarter(false);
+  document.getElementById('new').focus();
+});
+window.__TAURI__.event.listen('choose-starter', () => chooseStarter(true));
+if (location.hash === '#new-site') chooseStarter(true);
 document.getElementById('open').addEventListener('click', () => invoke('open_dialog'));
 window.__TAURI__.event.listen('recent-changed', showRecent);
 window.__TAURI__.event.listen('opening-changed', showOpening);
