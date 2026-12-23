@@ -42,4 +42,4 @@ files to any web host.
   Lou Desktop through Lou's MCP tools, and its changes wait in Review. For Claude Desktop also as an add-on (.mcpb).
 - Publish targets for a folder or a zip file have a Browse… button with the system's folder picker or save dialog.
 - Recent sites: the 5 last opened. Right click one to open it, show it in its folder or remove it from the list.
-- Comes with Lou 0.13.2.
+- Comes with Lou 0.14.0.
