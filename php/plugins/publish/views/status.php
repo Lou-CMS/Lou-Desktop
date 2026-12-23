@@ -1,5 +1,5 @@
 <?php
-/** Progress of a running publish. The page reloads itself every second until it is done (no script needed). */
+/** Progress of a running publish. publish.js keeps the page up to date in place; without scripts it reloads itself. */
 $state = (string) ($status['state'] ?? '');
 $sending = ($status['step'] ?? '') === 'send';
 $total = (int) ($status['total'] ?? 0);
@@ -7,12 +7,14 @@ $done = (int) ($status['done'] ?? 0);
 // one bar for both halves: building the site, then sending it
 $percent = $sending ? 50 + intdiv(50 * $done, max(1, $total)) : intdiv(50 * $done, max(1, $total));
 ?>
-<?php if ($state === 'running'): ?><meta http-equiv="refresh" content="1"><?php endif ?>
+<?php if ($state === 'running'): ?><noscript><meta http-equiv="refresh" content="1"></noscript>
+<script src="/_lou-desktop/publish.js" defer></script><?php endif ?>
 <link rel="stylesheet" href="/_lou-desktop/publish.css">
 <div class="page-head">
   <h1><?= $t('Publishing') ?></h1>
   <div class="page-actions"><a class="btn" href="<?= $self ?>?r=publish"><?= $t('Back to Publish') ?></a></div>
 </div>
+<div id="publish-status">
 <?php if ($status === null): ?>
 <p class="muted"><?= $t('Nothing is being published.') ?></p>
 <?php elseif ($state === 'running'): ?>
@@ -20,7 +22,7 @@ $percent = $sending ? 50 + intdiv(50 * $done, max(1, $total)) : intdiv(50 * $don
     <p class="job-bar"><progress max="100" value="<?= $percent ?>"><?= $percent ?>%</progress> <span class="job-percent"><?= $percent ?>%</span></p>
     <p class="job-step"><?php if ($sending): ?><?= $t('Sending to {name}: {done} of {total}', ['name' => (string) ($status['name'] ?? ''), 'done' => $done, 'total' => $total]) ?><?php
         elseif ($total > 0): ?><?= $t('Building the site: {done} of {total} pages', ['done' => $done, 'total' => $total]) ?><?php else: ?><?= $t('Building the site…') ?><?php endif ?></p>
-    <?php if (!empty($status['file'])): ?><p class="muted"><small><code><?= $e((string) $status['file']) ?></code></small></p><?php endif ?>
+    <p class="muted pub-file"><small><code><?= $e((string) ($status['file'] ?? '')) ?></code></small></p>
     <?php if ($stopping): ?><p class="muted"><?= $t('Stopping…') ?></p><?php else: ?>
     <form method="post" action="<?= $self ?>?r=publish-cancel">
       <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
@@ -43,3 +45,4 @@ $percent = $sending ? 50 + intdiv(50 * $done, max(1, $total)) : intdiv(50 * $don
 <?php else: ?>
   <p class="muted"><?= $t('Publishing stopped (the app was closed?). The next try carries on.') ?></p>
 <?php endif ?>
+</div>

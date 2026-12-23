@@ -1393,6 +1393,8 @@ try {
     check(str_contains($body, 'Site address there:') && preg_match('#<a href="(https://[^"]+/)" target="_blank" rel="noopener">[^<]+</a></p>#', $body) === 1, 'publish: a GitHub Pages card says which address the site has');
     $css = $http('GET', '/_lou-desktop/publish.css', $cookie());
     check($css['status'] === 200 && str_contains($css['body'], '.pub-card'), 'publish: its stylesheet is served');
+    $js = $http('GET', '/_lou-desktop/publish.js', $cookie());
+    check($js['status'] === 200 && str_starts_with($js['headers']['content-type'] ?? '', 'text/javascript') && str_contains($js['body'], 'publish-status'), 'publish: its script is served');
     $http('POST', "$admin?r=publish-run", $cookie() + $origin, "_csrf=$csrfTok&id=$tid&all=1");
     for ($i = 0, $state = ''; $i < 300 && !in_array($state, ['done', 'failed', 'stopped'], true); $i++) {
         usleep(100_000);

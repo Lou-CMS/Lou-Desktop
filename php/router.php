@@ -52,11 +52,11 @@ if ($path === Gate::MCP_PATH) {
     return true;
 }
 
-if ($path === '/_lou-desktop/publish.css') {
-    // the Publish pages' stylesheet: the app's own file, the same for every site
-    header('Content-Type: text/css; charset=utf-8');
+if ($path === '/_lou-desktop/publish.css' || $path === '/_lou-desktop/publish.js') {
+    // the Publish pages' stylesheet and script: the app's own files, the same for every site
+    header('Content-Type: ' . (str_ends_with($path, '.js') ? 'text/javascript' : 'text/css') . '; charset=utf-8');
     header('Cache-Control: no-cache');
-    readfile(__DIR__ . '/plugins/publish/publish.css');
+    readfile(__DIR__ . '/plugins/publish/' . basename($path));
     return true;
 }
 
