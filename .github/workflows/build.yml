@@ -10,6 +10,8 @@ name: Build
 #
 # Static PHP takes 15 to 30 minutes to build, so each one built is kept as an asset of the "static-php" pre-release
 # (named after craft.yml's hash) and later builds download it; it's built again only when craft.yml changes.
+# Test builds are for Windows only. All platforms are built when the version has its section in CHANGELOG.md (a release)
+# and when the workflow is started by hand (Actions → Build → Run workflow).
 # Branches build through their pull request only, so a push doesn't build the same commit twice.
 on:
   push:
@@ -25,33 +27,38 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  platforms:
+    name: platforms
+    runs-on: ubuntu-24.04
+    outputs:
+      list: ${{ steps.pick.outputs.list }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Windows only, or all of them
+        id: pick
+        run: |
+          list='[
+            {"name": "windows-x64", "os": "windows-2022", "target": "x86_64-pc-windows-msvc", "spc": "spc-windows-x64.exe", "bundles": "nsis"},
+            {"name": "linux-x64", "os": "ubuntu-22.04", "target": "x86_64-unknown-linux-gnu", "spc": "spc-linux-x86_64", "bundles": "appimage,deb"},
+            {"name": "macos-arm64", "os": "macos-15", "target": "aarch64-apple-darwin", "spc": "spc-macos-aarch64", "bundles": "app,dmg"},
+            {"name": "macos-x64", "os": "macos-15-intel", "target": "x86_64-apple-darwin", "spc": "spc-macos-x86_64", "bundles": "app,dmg"}
+          ]'
+          if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] && ! php php/release.php notes "$(php php/release.php version)" > /dev/null 2>&1; then
+            list=$(jq '[.[] | select(.name == "windows-x64")]' <<< "$list")
+          fi
+          echo "list=$(jq -c . <<< "$list")" >> "$GITHUB_OUTPUT"
+
   build:
     name: ${{ matrix.name }}
+    needs: platforms
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: linux-x64
-            os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-            spc: spc-linux-x86_64
-            bundles: appimage,deb
-          - name: windows-x64
-            os: windows-2022
-            target: x86_64-pc-windows-msvc
-            spc: spc-windows-x64.exe
-            bundles: nsis
-          - name: macos-arm64
-            os: macos-15
-            target: aarch64-apple-darwin
-            spc: spc-macos-aarch64
-            bundles: app,dmg
-          - name: macos-x64
-            os: macos-15-intel
-            target: x86_64-apple-darwin
-            spc: spc-macos-x86_64
-            bundles: app,dmg
+        include: ${{ fromJSON(needs.platforms.outputs.list) }}
     defaults:
       run:
         shell: bash

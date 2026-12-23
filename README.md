@@ -184,6 +184,7 @@ Debug builds use your system PHP with its `php.ini`; release builds run the bund
 The CI workflow builds the static PHP, runs the tests with it on every platform, and builds the installers
 (Windows NSIS, macOS `.app`/`.dmg` for Apple Silicon and Intel, Linux AppImage and `.deb`). Timings and sizes are
 in each run's summary, and every run's files (named like the release files) are its artifacts.
+Pull requests build Windows only; a release, or starting the workflow by hand, builds them all.
 
 ## Unsigned builds
 
