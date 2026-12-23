@@ -55,9 +55,33 @@ final class GitHubPagesTransport implements CommitsAtClose
         if (!(($repo['json']['permissions']['push'] ?? true))) {
             throw new DeployException("The token can read {$this->repo} but not write to it: give it Contents read and write.");
         }
-        $ref = $this->api('GET', "/repos/$this->repo/git/ref/heads/" . $this->branch, null, [200, 404, 409]);
+        $ref = $this->ref($this->branch);
+        if ($ref['status'] === 409) {
+            $this->firstCommit((string) ($repo['json']['default_branch'] ?? 'main'));
+            $ref = $this->ref($this->branch);
+        }
         $this->head = $ref['status'] === 200 ? (string) ($ref['json']['object']['sha'] ?? '') : null;
         $this->opened = true;
+    }
+
+    /** @return array{status: int, json: array<string, mixed>} 404: no such branch, 409: the repository has no commit at all */
+    private function ref(string $branch): array
+    {
+        return $this->api('GET', "/repos/$this->repo/git/ref/heads/$branch", null, [200, 404, 409]);
+    }
+
+    /**
+     * A new repository without a single file: GitHub takes no blobs, trees or commits for it until it has a first
+     * commit, and only the contents API can make that one (on the default branch).
+     */
+    private function firstCommit(string $default): void
+    {
+        [$file, $text] = $this->branch === $default ? ['.nojekyll', "\n"]
+            : ['README.md', "This repository holds a website published with Lou Desktop. The site is on the `$this->branch` branch.\n"];
+        $this->api('PUT', "/repos/$this->repo/contents/$file", ['message' => 'First commit, by Lou Desktop', 'content' => base64_encode($text)], [201]);
+        for ($i = 0; $i < 5 && $this->ref($default)['status'] !== 200; $i++) {   // it can take GitHub a moment
+            usleep(500_000);
+        }
     }
 
     public function put(string $rel, string $localFile): void
@@ -143,7 +167,7 @@ final class GitHubPagesTransport implements CommitsAtClose
         }
         $json = json_decode($res['body'], true);
         if (!in_array($res['status'], $ok, true)) {
-            $msg = is_array($json) && is_string($json['message'] ?? null) ? $json['message'] : "HTTP {$res['status']}";
+            $msg = is_array($json) && is_string($json['message'] ?? null) ? rtrim($json['message'], '.') : "HTTP {$res['status']}";
             throw new DeployException(match (true) {
                 $res['status'] === 401 => 'GitHub did not accept the token (expired or mistyped?).',
                 $res['status'] === 403 || $res['status'] === 404 => "GitHub refused: $msg. Does the token have Contents read and write on {$this->repo}?",

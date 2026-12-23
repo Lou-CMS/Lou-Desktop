@@ -506,6 +506,7 @@ try {
         public int $calls = 0;
         public int $failCommits = 0;
         public string $token = '';
+        public bool $empty = false;   // a repository without a commit
         public function request(string $method, string $url, array $headers = [], ?string $body = null): array
         {
             $this->calls++;
@@ -514,7 +515,19 @@ try {
             $b = json_decode((string) $body, true);
             $j = static fn (int $s, array $d): array => ['status' => $s, 'body' => (string) json_encode($d)];
             if ($method === 'GET' && $path === '') {
-                return $j(200, ['permissions' => ['push' => true]]);
+                return $j(200, ['permissions' => ['push' => true], 'default_branch' => 'main']);
+            }
+            if ($method === 'PUT' && preg_match('#^/contents/([^/]+)$#', $path, $m)) {
+                $data = base64_decode($b['content']);
+                $this->blobs[sha1("blob $data")] = $data;
+                $this->trees['t0'] = [$m[1] => sha1("blob $data")];
+                $this->commits['c0'] = ['tree' => 't0', 'parents' => []];
+                $this->refs['main'] = 'c0';
+                $this->empty = false;
+                return $j(201, []);
+            }
+            if ($this->empty) {
+                return $j(409, ['message' => 'Git Repository is empty.']);
             }
             if ($method === 'GET' && preg_match('#^/git/ref/heads/(.+)$#', $path, $m)) {
                 return isset($this->refs[$m[1]]) ? $j(200, ['object' => ['sha' => $this->refs[$m[1]]]]) : $j(404, ['message' => 'Not Found']);
@@ -593,6 +606,17 @@ try {
     check(($gh->files('gh-pages')['assets/retry.txt'] ?? '') === 'retry me', 'github: the next publish sends them');
     unlink("$work/site/assets/retry.txt");
     $targets->delete($gid, $sec);
+    // a repository just made on GitHub, without a single file
+    foreach (['' => 'gh-pages', 'main' => 'main'] as $setting => $branch) {
+        [$gh->empty, $gh->refs, $gh->commits, $gh->trees] = [true, [], [], []];
+        $eid = $targets->save(null, 'github', 'New', ['repo' => 'acme/site', 'branch' => $setting, 'token' => 't'], $sec);
+        $e = $ghDeployer->run($eid);
+        $files = $gh->files($branch);
+        check($e['sent'] === $e['files'] && isset($files['index.html']) && count($files) === $e['files'] + 2 && !isset($files['README.md']), "github: an empty repository gets its first commit, then the site on $branch");
+        check(($branch === 'main') === !isset($gh->files('main')['README.md']), "github: a README on the default branch only when the site isn't there ($branch)");
+        check($ghDeployer->run($eid)['sent'] === 0, "github: and the next publish sends nothing ($branch)");
+        $targets->delete($eid, $sec);
+    }
 
     $noSleep = static function (float $s): void {
     };
