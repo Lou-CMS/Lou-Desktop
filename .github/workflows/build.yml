@@ -231,6 +231,8 @@ jobs:
             echo "::notice::No TAURI_SIGNING_PRIVATE_KEY secret: built without update files"
           fi
           start=$(date +%s)
+          # the Rust cache can hold the installers of an earlier version, which must not end up as this one's
+          rm -rf target/release/bundle
           cargo tauri build --bundles ${{ matrix.bundles }} "${updater[@]}"
           echo "APP_BUILD_SECONDS=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
 
@@ -276,6 +278,11 @@ jobs:
             portable/lou-php.exe -n portable/php-scripts/desktop.php check | tee check.json
             LOU_DESKTOP_UPDATES="$RUNNER_TEMP/lou-core" portable/lou-php.exe -n portable/php-scripts/desktop.php core | tee core.json
             grep -q '"ok":true' check.json && grep -q '"ok":true' core.json
+            lou=$(sed -n "s/.*const VERSION = '\(.*\)';.*/\1/p" lou/src/App.php)
+            if [ -z "$lou" ] || ! grep -q "\"version\":\"$lou\"" core.json; then
+              echo "::error::the installer doesn't have this version's files (Lou $lou expected)"
+              exit 1
+            fi
             (cd portable && 7z a -tzip "../dist/$n-portable.zip" . > /dev/null)
             echo "$main" > dist/windows-exe.txt
           fi
