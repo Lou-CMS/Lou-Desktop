@@ -36,7 +36,8 @@ $value = static fn (string $f): string => (string) ($input[$f] ?? ($target['sett
     <?php endif ?>
     <?php if ($help !== ''): ?><p class="muted"><small><?= $t($help) ?></small></p><?php endif ?>
   <?php endforeach ?>
-  <?php if (!empty($target['settings']['host_key'])): ?><p class="muted"><small><?= $t('Server identity, remembered at the first publish: {key}', ['key' => (string) $target['settings']['host_key']]) ?></small></p><?php endif ?>
+  <?php if (!empty($target['settings']['host_key'])): ?><p class="muted"><small><?= $t('Server identity you accepted: {key}', ['key' => (string) $target['settings']['host_key']]) ?></small></p><?php endif ?>
+  <?php if (!empty($target['settings']['cert_key'])): ?><p class="muted"><small><?= $t('Server identity you accepted: {key}', ['key' => (string) $target['settings']['cert_key']]) ?></small></p><?php endif ?>
   <p class="muted"><small><?= $t('Passwords and tokens are kept in this computer\'s keychain, never in the site or its file.') ?></small></p>
   <div><button class="btn btn-primary" type="submit"><?= $t('Save') ?></button> <a class="btn" href="<?= $self ?>?r=publish"><?= $t('Cancel') ?></a></div>
 </form>

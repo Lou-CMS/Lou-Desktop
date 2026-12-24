@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, DragDropEvent, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
-use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_updater::UpdaterExt;
 
 use php::Php;
@@ -294,7 +294,14 @@ fn open_window(app: &AppHandle, file: &Path) -> Result<(), String> {
     }
     let php = php(app)?;
     let work = work_dir(app, &file);
-    let opened = php.run(&[OsStr::new("open"), file.as_os_str(), work.as_os_str()])?;
+    let mut opened = php.run(&[OsStr::new("open"), file.as_os_str(), work.as_os_str()])?;
+    // code a normal Lou site doesn't have: nothing of it has run yet (php/src/SiteCode.php)
+    while let Some(token) = opened["ask"]["token"].as_str().map(String::from) {
+        if !allow_code(app, &file, &opened["ask"]["files"]) {
+            return Ok(());
+        }
+        opened = php.run(&[OsStr::new("open"), file.as_os_str(), work.as_os_str(), OsStr::new(&token)])?;
+    }
     if file.is_dir() {
         kept_aside(app, &opened, "Some files were changed both in the site's folder and here, so the folder's version is used.");
     } else if let Some(dir) = opened["recovered"].as_str() {
@@ -426,6 +433,27 @@ fn open_window(app: &AppHandle, file: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Asks before a site with its own program code opens. Only a click on "Open anyway" is a yes. Blocks: off the main thread.
+fn allow_code(app: &AppHandle, file: &Path, files: &Value) -> bool {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    app.dialog()
+        .message(format!(
+            "\u{201c}{name}\u{201d} contains code that a normal Lou site doesn't need. It could read or change files on this computer.\n\nOpen it only if you trust the person it came from.\n\nFiles: {}",
+            file_list(files)
+        ))
+        .title("Do you trust this site?")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom("Open anyway".into(), "Don't open".into()))
+        .blocking_show()
+}
+
+/// The first few names of a JSON list of files, for a message.
+fn file_list(files: &Value) -> String {
+    let all: Vec<&str> = files.as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    let more = if all.len() > 5 { format!(" and {} more", all.len() - 5) } else { String::new() };
+    all.iter().take(5).copied().collect::<Vec<_>>().join(", ") + &more
+}
+
 /// Site folders: files changed in the folder and in the app at the same time. One version is used, the other kept.
 fn kept_aside(app: &AppHandle, result: &Value, what: &str) {
     if let Some(dir) = result["recovered"].as_str() {
@@ -501,6 +529,16 @@ fn save_site(app: &AppHandle, label: &str) -> Result<Value, String> {
     let php = php(app)?;
     let saved = php.run(&[OsStr::new("save"), work.as_os_str(), file.as_os_str()])?;
     kept_aside(app, &saved, "Some files were changed both in the site's folder and here, so your version from Lou Desktop was saved.");
+    if saved["held"].as_array().is_some_and(|h| !h.is_empty()) {
+        app.dialog()
+            .message(format!(
+                "Your changes were saved. These files in the site's folder now contain code that a normal Lou site doesn't need, so Lou Desktop didn't take them over:\n\n{}\n\nTo use them, close the site and open it again.",
+                file_list(&saved["held"])
+            ))
+            .title("Some files were left out")
+            .kind(MessageDialogKind::Warning)
+            .show(|_| {});
+    }
     if let Some(e) = saved["build_error"].as_str() {
         error(app, "The site was saved, but not rebuilt", &format!("Files changed in the site's folder stop the site from building:\n\n{e}"));
     }
@@ -1357,6 +1395,13 @@ mod tests {
         let args = ["lou-desktop", ".", "--flag", "a.lou"].map(String::from);
         assert_eq!(files_in(&args, &dir), vec![dir.clone(), dir.join("a.lou")]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn long_file_lists_are_cut() {
+        assert_eq!(file_list(&json!(["config.php", "templates/a.php"])), "config.php, templates/a.php");
+        assert_eq!(file_list(&json!(["1", "2", "3", "4", "5", "6", "7"])), "1, 2, 3, 4, 5 and 2 more");
+        assert_eq!(file_list(&Value::Null), "");
     }
 
     #[test]

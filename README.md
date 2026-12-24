@@ -53,6 +53,11 @@ Tauri window (system webview)  ──http──▶  bundled static PHP, php -S 1
   it. The newer of the downloaded and the bundled Lou is used, so an app update with a newer Lou takes over by
   itself. Sites opened afterwards get the plugins that came with that Lou and are rebuilt once.
 
+- **Sites from other people**: a site's templates and `site/config.php` are PHP, and opening a site runs them. So
+  Lou Desktop first reads them with the check Lou uses for what assistants write (`php/src/SiteCode.php`). Normal
+  sites pass and open right away; for any other it asks whether you trust the site before anything runs, and again
+  when such a file changes. A saved password belongs to the server it was typed for: when a site's file comes back
+  naming another server, it is not sent there.
 - **Publish to the web** is a screen in the admin's menu: Lou Desktop's own plugin (`php/plugins/publish/`),
   installed into every working copy's `local-plugins/` and kept on. Each site has its own list of places to
   publish to (targets, in `.lou/targets.json`, so they travel with the file; passwords go to the keychain). A
@@ -61,9 +66,11 @@ Tauri window (system webview)  ──http──▶  bundled static PHP, php -S 1
   (`.lou/deploys/<target>.json`). Then it sends only new and changed files, with pages last, and removes only
   files an earlier publish put there. If sending stops halfway, the next publish carries on. Targets:
   - **a folder** or **a zip file** on this computer;
-  - **FTP / FTPS** (PHP's ftp extension; FTPS encrypts but PHP does not check the server's certificate);
+  - **FTP / FTPS** (curl). With FTPS the server's certificate must be valid for its name; if it isn't (common on
+    shared hosts), the person is asked before the password is sent, and again when the certificate changes;
   - **SFTP** with a password or a private key (bundled [phpseclib](php/vendor/README.md)). The first publish
-    remembers the server's host key fingerprint, and a changed one stops later publishes, like ssh does;
+    asks about the server's host key fingerprint before the password is sent, and a changed one stops later
+    publishes, like ssh does;
   - **GitHub Pages** through the REST API (no Git needed): one commit per publish on `gh-pages` (or another
     branch) with only the changed files, plus `.nojekyll` and a `CNAME` for the site address. Needs a
     fine-grained token with Contents read and write. If a publish stops before the commit, the next one sends

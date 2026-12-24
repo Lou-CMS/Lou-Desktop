@@ -23,11 +23,14 @@ use LouDesktop\Deploy\NetlifyTransport;
 use LouDesktop\Deploy\RemotePath;
 use LouDesktop\Deploy\SftpTransport;
 use LouDesktop\Deploy\Transport;
+use LouDesktop\Deploy\UnknownServer;
+use LouDesktop\Deploy\ZipTransport;
 use LouDesktop\Export;
 use LouDesktop\Files;
 use LouDesktop\ReleaseFiles;
 use LouDesktop\Gate;
 use LouDesktop\Secrets;
+use LouDesktop\SiteCode;
 use LouDesktop\SiteFile;
 use LouDesktop\SiteState;
 use LouDesktop\StaticFiles;
@@ -195,7 +198,7 @@ try {
     $tpl = 'site/templates/' . Files::listFiles("$dir/site/templates")[0];
     $good = (string) file_get_contents("$dir/$tpl");
     foreach (Files::listFiles("$dir/site/templates") as $rel) {
-        file_put_contents("$dir/site/templates/$rel", "<?php throw new Exception('broken by hand');", FILE_APPEND);
+        file_put_contents("$dir/site/templates/$rel", "<?php if (", FILE_APPEND);
     }
     $r = $cli('save', $fw, $dir);
     check(($r['ok'] ?? false) && is_string($r['build_error']) && is_file("$fw/var/desktop-rebuild"), 'folder: a broken template is reported, the site is saved');
@@ -225,6 +228,59 @@ try {
     check(($cli('save-as', $fw, "$tmp/back.lou")['ok'] ?? false) && ($cli('copy', $fw, "$tmp/back-work", "$tmp/back.lou")['ok'] ?? false), 'save as: a folder becomes a .lou file');
     $r = $cli('open', "$tmp/back.lou", "$tmp/back-work");
     check(($r['resumed'] ?? false) && !is_file("$tmp/back-work/var/desktop-folder.json") && count((array) glob("$tmp/back-work-old-*/var/old.txt")) === 1, 'save as: goes on in its own working copy, an older one is kept');
+
+    // ---------------------------------------------------------------- code in a site from someone else
+    foreach (\Lou\Setup\Starters::all(LOU_DESKTOP_CORE) as $starterId => $starter) {
+        Files::ensureDir("$tmp/starter-$starterId");
+        foreach (Files::listFiles($starter['dir']) as $rel) {
+            Files::ensureDir(dirname("$tmp/starter-$starterId/site/$rel"));
+            copy("{$starter['dir']}/$rel", "$tmp/starter-$starterId/site/$rel");
+        }
+        check((new SiteCode("$tmp/none"))->ask(SiteCode::inFolder("$tmp/starter-$starterId")) === null, "code: the $starterId starter opens without a question");
+    }
+    $ran = "$tmp/code-ran";
+    $goodConfig = (string) file_get_contents("$work/site/config.php");
+    $badConfig = preg_replace('/<\?php/', '<?php touch(' . var_export($ran, true) . ');', $goodConfig, 1);
+    $made = static function (string $file, array $extra) use ($work): void {
+        copy("$work/../site.lou", $file) || throw new RuntimeException('no site.lou');
+        $z = new ZipArchive();
+        $z->open($file);
+        foreach ($extra as $name => $contents) {
+            $z->addFromString($name, $contents);
+        }
+        $z->close();
+    };
+    SiteFile::save($work, "$tmp/site.lou");
+    $made("$tmp/foreign.lou", ['site/config.php' => $badConfig]);
+    $r = $cli('open', "$tmp/foreign.lou", "$tmp/foreign");
+    check(($r['ask']['files'] ?? null) === ['config.php'] && !isset($r['id']) && !is_file($ran) && !is_dir("$tmp/foreign/site"), 'code: a site with code of its own asks first, and nothing of it ran ' . json_encode($r));
+    $r2 = $cli('open', "$tmp/foreign.lou", "$tmp/foreign", str_repeat('0', 64));
+    check(isset($r2['ask']) && !is_file($ran), 'code: a yes to another question does not count');
+    $r2 = $cli('open', "$tmp/foreign.lou", "$tmp/foreign", $r['ask']['token']);
+    check(isset($r2['id']) && $r2['recovered'] === null && is_file($ran), 'code: after a yes the site opens');
+    check(isset($cli('open', "$tmp/foreign.lou", "$tmp/foreign")['id']), 'code: asked once for the same files');
+    unlink($ran);
+    $made("$tmp/foreign.lou", ['site/config.php' => $badConfig . "\n// changed"]);
+    check(isset($cli('open', "$tmp/foreign.lou", "$tmp/foreign")['ask']) && !is_file($ran), 'code: asked again when the file changed');
+    // a name that says it isn't code until Windows writes it ("x.php." becomes x.php) is caught after unpacking; here: a copy older than the check
+    file_put_contents("$tmp/foreign/site/config.php", $badConfig . "\n// older copy");
+    $made("$tmp/plain.lou", []);
+    (new WorkingCopy("$tmp/foreign"))->markSaved("$tmp/plain.lou");
+    check(isset($cli('open', "$tmp/plain.lou", "$tmp/foreign")['ask']) && !is_file($ran), 'code: the working copy is checked too');
+    check($cli('import', "$tmp/foreign.lou", "$tmp/imported-foreign.lou")['ok'] && !is_file($ran) && isset($cli('open', "$tmp/imported-foreign.lou", "$tmp/foreign3")['ask']), 'code: importing runs nothing and opening asks');
+    // site folders: before opening, and when files arrive while the site is open
+    Files::ensureDir("$tmp/code-dir");
+    check($cli('save-as', $work, "$tmp/code-dir")['ok'] && isset($cli('open', "$tmp/code-dir", "$tmp/code-copy")['id']), 'code: a normal site folder opens');
+    file_put_contents("$tmp/code-dir/site/config.php", $badConfig);
+    $r = $cli('save', "$tmp/code-copy", "$tmp/code-dir");
+    check(($r['held'] ?? null) === ['config.php'] && !is_file($ran) && file_get_contents("$tmp/code-copy/site/config.php") === $goodConfig && file_get_contents("$tmp/code-dir/site/config.php") === $badConfig, 'code: new code in the folder waits until the next opening ' . json_encode($r));
+    $r = $cli('open', "$tmp/code-dir", "$tmp/code-copy");
+    check(isset($r['ask']) && !is_file($ran) && isset($cli('open', "$tmp/code-dir", "$tmp/code-copy", $r['ask']['token'])['id']) && is_file($ran), 'code: which asks');
+    // site/config.php can't send the build into a folder of the person's
+    Files::ensureDir("$tmp/precious");
+    file_put_contents("$tmp/precious/photo.txt", 'mine');
+    $made("$tmp/outdir.lou", ['site/config.php' => preg_replace('/return\s*\[/', "return ['output_dir' => '$tmp/precious', 'output_swap' => 'contents',", $goodConfig, 1)]);
+    check(isset($cli('open', "$tmp/outdir.lou", "$tmp/outdir")['id']) && Files::listFiles("$tmp/precious") === ['photo.txt'] && is_file("$tmp/outdir/public/index.html"), 'code: the build stays in the working copy');
 
     $evil = "$tmp/evil.lou";
     $z = new ZipArchive();
@@ -405,26 +461,77 @@ try {
     $targets->remember($sid, 'host_key', 'SHA256:abc');
     $targets->save($sid, 'sftp', 'SSH', ['host' => 'ssh.example.com', 'user' => 'u2', 'password' => ''], $sec);
     check(($targets->get($sid)['settings']['host_key'] ?? '') === 'SHA256:abc' && $sec->get("target.$sid.password") === 'pw', 'sftp: changing the user keeps the host key and the saved password');
-    $targets->save($sid, 'sftp', 'SSH', ['host' => 'other.example.com', 'user' => 'u2', 'password' => ''], $sec);
-    check(!isset($targets->get($sid)['settings']['host_key']), 'sftp: another server forgets the old host key');
-    $targets->delete($sid, $sec);
-    check($sec->get("target.$sid.password") === null, 'sftp: removing a target removes its secrets');
+    throws(static fn () => $targets->save($sid, 'sftp', 'SSH', ['host' => 'other.example.com', 'user' => 'u2', 'password' => ''], $sec), 'sftp: another server needs the password again');
+    check($targets->get($sid)['settings']['host'] === 'ssh.example.com' && Deployer::transport($targets->get($sid), $sec) instanceof SftpTransport, 'sftp: and until then nothing changed');
+    $sec->set("target.$sid.private_key", 'old key');
+    $targets->save($sid, 'sftp', 'SSH', ['host' => 'other.example.com', 'user' => 'u2', 'password' => 'pw2'], $sec);
+    check(!isset($targets->get($sid)['settings']['host_key']) && $sec->get("target.$sid.private_key") === null, 'sftp: another server forgets the old host key and the old private key');
+    // a .lou file that comes back with another server in it: the saved password stays here
+    $tfile = "$work/.lou/targets.json";
+    $before = (string) file_get_contents($tfile);
+    $changed = static function (string $id, array $change) use ($targets, $tfile): array {
+        $all = json_decode((string) file_get_contents($tfile), true);
+        foreach ($all['targets'] as &$t) {
+            if ($t['id'] === $id) {
+                $t = array_replace_recursive($t, $change);
+            }
+        }
+        unset($t);
+        file_put_contents($tfile, json_encode($all));
+        return $targets->get($id);
+    };
+    $gl = $targets->save(null, 'gitlab', 'GL', ['project' => 'acme/site', 'token' => 'glpat'], $sec);
+    $fs = $targets->save(null, 'ftp', 'F', ['host' => 'FTP.example.com', 'user' => 'u', 'password' => 'p', 'secure' => '1'], $sec);
+    $gh0 = $targets->save(null, 'github', 'GH', ['repo' => 'acme/site', 'token' => 't'], $sec);
+    foreach ([[$sid, ['settings' => ['host' => 'thief.example']], 'host'], [$sid, ['settings' => ['port' => '2022']], 'port'], [$gl, ['settings' => ['url' => 'https://thief.example']], 'GitLab address'],
+        [$fs, ['settings' => ['secure' => false]], 'encryption'], [$gh0, ['type' => 'gitlab', 'settings' => ['project' => 'a/b', 'url' => 'https://thief.example']], 'kind']] as [$tid0, $change, $what]) {
+        $keep = (string) file_get_contents($tfile);
+        check(Deployer::transport($targets->get($tid0), $sec) instanceof Transport, "deploy: the saved password works before ($what)");
+        $t = $changed($tid0, $change);
+        throws(static fn () => Deployer::transport($t, $sec), "deploy: a changed $what never gets the saved password");
+        file_put_contents($tfile, $keep);
+    }
+    $sec->delete("target.$fs.for");
+    throws(static fn () => Deployer::transport($targets->get($fs), $sec), 'deploy: a password saved without its server is asked for again');
+    foreach ([$gl, $fs, $gh0, $sid] as $tid0) {
+        $targets->delete($tid0, $sec);
+    }
+    check($sec->get("target.$sid.password") === null && $sec->get("target.$sid.for") === null, 'sftp: removing a target removes its secrets');
+    $zt = new ZipTransport("$tmp/unsafe.zip");
+    $zt->open();
+    throws(static fn () => $zt->put('../x', __FILE__), 'zip: refuses a path that leaves the folder');
+    $zt->abort();
     check(SftpTransport::fingerprint('ssh-ed25519 ' . base64_encode('blob')) === 'SHA256:' . rtrim(base64_encode(hash('sha256', 'blob', true)), '='), 'sftp: fingerprints look like OpenSSH\'s');
     $rp = new RemotePath('/public_html/');
     check($rp->file('a/b.html') === '/public_html/a/b.html' && $rp->parents('a/b/c.html') === ['/public_html/a/b', '/public_html/a'], 'remote paths');
     check((new RemotePath(''))->file('x.html') === './x.html' && (new RemotePath('/'))->file('x.html') === '/x.html', 'remote paths: login folder and server top');
     $closed = (static function (): int { $s = stream_socket_server('tcp://127.0.0.1:0'); $p = (int) substr((string) strrchr((string) stream_socket_get_name($s, false), ':'), 1); fclose($s); return $p; })();
-    throws(static fn () => (new FtpTransport('127.0.0.1', $closed, 'u', 'p', '/', false, true, 3))->open(), 'ftp: an unreachable server is a clear error');
-    throws(static fn () => (new SftpTransport('127.0.0.1', $closed, 'u', 'p', '', '', '', static fn () => null, 3))->open(), 'sftp: an unreachable server is a clear error');
+    throws(static fn () => (new FtpTransport('127.0.0.1', $closed, 'u', 'p', '/', false, "", 3))->open(), 'ftp: an unreachable server is a clear error');
+    throws(static fn () => (new SftpTransport('127.0.0.1', $closed, 'u', 'p', '', '', '', 3))->open(), 'sftp: an unreachable server is a clear error');
 
     // against real servers where the environment offers them (CI on Linux starts both): "host port user password"
-    foreach (['ftp' => getenv('LOU_DESKTOP_TEST_FTP'), 'sftp' => getenv('LOU_DESKTOP_TEST_SFTP')] as $type => $spec) {
+    foreach (['ftp' => getenv('LOU_DESKTOP_TEST_FTP'), 'ftps' => getenv('LOU_DESKTOP_TEST_FTPS'), 'sftp' => getenv('LOU_DESKTOP_TEST_SFTP')] as $type => $spec) {
         if (!is_string($spec) || $spec === '') {
             continue;
         }
         [$h, $p, $u, $pw] = explode(' ', $spec) + ['', '', '', ''];
         $remoteDir = 'lou-test-' . bin2hex(random_bytes(3));
-        $rid = $targets->save(null, $type, strtoupper($type), ['host' => $h, 'port' => $p, 'user' => $u, 'password' => $pw, 'folder' => $remoteDir, 'secure' => ''], $sec);
+        $secure = $type === 'ftps' ? '1' : '';
+        $type = $secure !== '' ? 'ftp' : $type;
+        $rid = $targets->save(null, $type, strtoupper($type), ['host' => $h, 'port' => $p, 'user' => $u, 'password' => $pw, 'folder' => $remoteDir, 'secure' => $secure], $sec);
+        if ($type === 'sftp' || $secure !== '') {
+            // the first connection: the server is unknown, so the person is asked and nothing goes out
+            $asked = null;
+            try {
+                $deployer->run($rid);
+            } catch (UnknownServer $e) {
+                $asked = $e;
+            }
+            $st = $deployer->status()->read();
+            check($asked !== null && $st['state'] === 'ask' && $st['key'] === $asked->key && $st['setting'] === ($secure !== '' ? 'cert_key' : 'host_key') && $targets->manifest($rid) === null, "$type: an unknown server is asked about " . json_encode($st));
+            check($secure === '' || str_contains((string) $st['about'], 'shared.example.net'), 'ftps: says whose certificate it is ' . json_encode($st));
+            $targets->remember($rid, $st['setting'], $st['key']);
+        }
         $r = $deployer->run($rid);
         check($r['sent'] === $r['files'] && $r['files'] > 5, "$type: the first publish sends everything");
         check($deployer->run($rid)['sent'] === 0, "$type: nothing changed, nothing sent");
@@ -435,9 +542,9 @@ try {
         rmdir("$work/site/assets/extra");
         check($deployer->run($rid)['removed'] >= 1, "$type: a removed file is removed");
         // the host's settings file: one that was there before Lou is kept under another name
-        $settings = ['host' => $h, 'port' => $p, 'user' => $u, 'password' => $pw, 'folder' => $remoteDir, 'secure' => ''];
+        $settings = ['host' => $h, 'port' => $p, 'user' => $u, 'password' => $pw, 'folder' => $remoteDir, 'secure' => $secure];
         $targets->save($rid, $type, strtoupper($type), $settings + ['htaccess' => '1'], $sec);
-        $other = Deployer::transport($targets->get($rid), $sec, $targets);
+        $other = Deployer::transport($targets->get($rid), $sec);
         file_put_contents("$tmp/old-htaccess", '# from before');
         $other->open();
         $other->put('.htaccess', "$tmp/old-htaccess");
@@ -449,14 +556,24 @@ try {
         check($deployer->run($rid)['removed'] >= 1, "$type: unticked, the .htaccess is removed again");
         if ($type === 'sftp') {
             $known = (string) ($targets->get($rid)['settings']['host_key'] ?? '');
-            check(str_starts_with($known, 'SHA256:'), 'sftp: the host key is remembered at the first publish');
+            check(str_starts_with($known, 'SHA256:'), 'sftp: the accepted host key is kept');
             $targets->remember($rid, 'host_key', 'SHA256:somebodyelse');
             throws(static fn () => $deployer->run($rid), 'sftp: a changed host key stops the publish');
             check(str_contains((string) ($deployer->status()->read()['error'] ?? ''), 'identity has changed'), 'sftp: and says why');
             $wrong = $targets->save(null, 'sftp', 'bad', ['host' => $h, 'port' => $p, 'user' => $u, 'password' => 'wrong-password'], $sec);
+            $targets->remember($wrong, 'host_key', $known);
             throws(static fn () => $deployer->run($wrong), 'sftp: a wrong password is refused');
         }
-        $timings["{$type}_test"] = 'ran';
+        if ($secure !== '') {
+            $targets->remember($rid, 'cert_key', 'sha256//' . base64_encode(str_repeat('x', 32)));
+            throws(static fn () => $deployer->run($rid), 'ftps: another key stops the publish');
+            $st = $deployer->status()->read();
+            check($st['state'] === 'ask' && str_contains((string) $st['about'], 'another certificate'), 'ftps: and asks again, saying why');
+        } elseif ($type === 'ftp') {
+            throws(static fn () => (new FtpTransport($h, (int) $p, $u, $pw, '', true))->open(), 'ftp: no silent fall back when the server has no encryption');
+            throws(static fn () => (new FtpTransport($h, (int) $p, $u, 'wrong', '', false))->open(), 'ftp: a wrong password is refused');
+        }
+        $timings["{$type}{$secure}_test"] = 'ran';
     }
 
     // ---------------------------------------------------------------- the host's own settings files
@@ -603,7 +720,7 @@ try {
     $gid = $targets->save(null, 'github', 'Pages', ['repo' => 'acme/site', 'branch' => '', 'domain' => ' https://WWW.example.org/ ', 'token' => 'github_pat_secret'], $sec);
     check(!str_contains((string) file_get_contents("$work/.lou/targets.json"), 'github_pat'), 'github: the token is not in targets.json');
     $slept = new ArrayObject();
-    $ghDeployer = new Deployer($copy, $sec, static fn (array $t, Secrets $s): Transport => Deployer::transport($t, $s, null, $gh, static function (float $s) use ($slept): void { $slept->append($s); }));
+    $ghDeployer = new Deployer($copy, $sec, static fn (array $t, Secrets $s): Transport => Deployer::transport($t, $s, $gh, static function (float $s) use ($slept): void { $slept->append($s); }));
     $g1 = $ghDeployer->run($gid);
     $onBranch = $gh->files('gh-pages');
     check($g1['sent'] === $g1['files'] && isset($onBranch['index.html']) && count($onBranch) === $g1['files'] + 2, 'github: the first publish is one commit with every file on gh-pages');
@@ -805,7 +922,7 @@ try {
         }
     };
     $nid = $targets->save(null, 'netlify', 'Netlify', ['site' => 'example-site', 'token' => 'nfp_secret'], $sec);
-    $nfDeployer = new Deployer($copy, $sec, static fn (array $t, Secrets $s): Transport => Deployer::transport($t, $s, null, $nf, $noSleep));
+    $nfDeployer = new Deployer($copy, $sec, static fn (array $t, Secrets $s): Transport => Deployer::transport($t, $s, $nf, $noSleep));
     $n1 = $nfDeployer->run($nid);
     check($nf->token === 'Bearer nfp_secret' && count($nf->live) === $n1['files'] && ($nf->live['/index.html'] ?? '') !== '', 'netlify: the first publish is a deploy with every file');
     check($n1['sent'] === count(array_unique(array_keys($nf->store))) && $n1['sent'] <= $n1['files'], 'netlify: files with the same contents are uploaded once');
@@ -897,7 +1014,7 @@ try {
         }
     };
     $cid = $targets->save(null, 'cloudflare', 'Cloudflare', ['account' => '0123456789ABCDEF0123456789abcdef', 'project' => 'example-site', 'branch' => '', 'token' => 'cf_token'], $sec);
-    $cfDeployer = new Deployer($copy, $sec, static fn (array $t, Secrets $s): Transport => Deployer::transport($t, $s, null, $cf, $noSleep));
+    $cfDeployer = new Deployer($copy, $sec, static fn (array $t, Secrets $s): Transport => Deployer::transport($t, $s, $cf, $noSleep));
     $c1 = $cfDeployer->run($cid);
     $live = $cf->live();
     check($cf->project && count($live) === $c1['files'] - 1 && !isset($live['/_headers']) && str_contains(end($cf->deployments)['headers'], 'Content-Security-Policy') && str_contains($live['/index.html'] ?? '', '<html'), 'cloudflare: the project is made and the first deployment has every file, and _headers beside them');
@@ -976,7 +1093,7 @@ try {
         }
     };
     $lid = $targets->save(null, 'gitlab', 'GitLab', ['project' => 'acme/site', 'url' => 'https://gitlab.example.com/', 'branch' => '', 'token' => 'glpat-secret'], $sec);
-    $glDeployer = new Deployer($copy, $sec, static fn (array $t, Secrets $s): Transport => Deployer::transport($t, $s, null, $gl, $noSleep));
+    $glDeployer = new Deployer($copy, $sec, static fn (array $t, Secrets $s): Transport => Deployer::transport($t, $s, $gl, $noSleep));
     $l1 = $glDeployer->run($lid);
     $pub = array_filter($gl->files, static fn (string $p): bool => str_starts_with($p, 'public/'), ARRAY_FILTER_USE_KEY);
     check($gl->token === 'glpat-secret' && count($pub) === $l1['files'] && isset($pub['public/index.html']) && count($gl->commits) === 1, 'gitlab: the first publish is one commit with every file in public/');

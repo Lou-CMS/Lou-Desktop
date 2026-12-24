@@ -38,7 +38,7 @@ final class Deployer
     ) {
         $this->make = $make !== null
             ? fn (array $t): Transport => $make($t, $this->secrets)
-            : fn (array $t): Transport => self::transport($t, $this->secrets, $this->targets());
+            : fn (array $t): Transport => self::transport($t, $this->secrets);
     }
 
     public function targets(): Targets
@@ -82,25 +82,24 @@ final class Deployer
 
     /**
      * @param array<string, mixed> $target
-     * @param ?Targets $targets where the transport may write back what it learns (an SFTP host key)
      * @param ?\Closure(float): void $sleep for tests: the pause between tries and status checks
      */
-    public static function transport(array $target, Secrets $secrets, ?Targets $targets = null, ?HttpClient $http = null, ?\Closure $sleep = null): Transport
+    public static function transport(array $target, Secrets $secrets, ?HttpClient $http = null, ?\Closure $sleep = null): Transport
     {
         $s = $target['settings'];
-        $id = (string) $target['id'];
-        $secret = static fn (string $f): string => (string) $secrets->get("target.$id.$f");
+        $secret = static fn (string $f): string => (string) Targets::secret($target, $f, $secrets);
+        if (Targets::moved($target, $secrets)) {
+            throw new DeployException('The password or token saved for this place belongs to another server than the one it names now. '
+                . 'Check the server under Change, and type the password or token again. Nothing was sent.');
+        }
         $port = static fn (int $default): int => ($s['port'] ?? '') !== '' ? (int) $s['port'] : $default;
         return match ($target['type']) {
             'folder' => new FolderTransport((string) $s['path']),
             'zip'    => new ZipTransport((string) $s['path']),
             'ftp'    => new FtpTransport((string) $s['host'], $port(21), (string) $s['user'], $secret('password'),
-                (string) ($s['folder'] ?? ''), (bool) ($s['secure'] ?? true)),
+                (string) ($s['folder'] ?? ''), (bool) ($s['secure'] ?? true), (string) ($s['cert_key'] ?? '')),
             'sftp'   => new SftpTransport((string) $s['host'], $port(22), (string) $s['user'], $secret('password'), $secret('private_key'),
-                (string) ($s['folder'] ?? ''), (string) ($s['host_key'] ?? ''),
-                static function (string $fp) use ($targets, $id): void {
-                    $targets?->remember($id, 'host_key', $fp);
-                }),
+                (string) ($s['folder'] ?? ''), (string) ($s['host_key'] ?? '')),
             'github' => new GitHubPagesTransport($http ?? new KeepAliveHttp(60), (string) $s['repo'],
                 ($s['branch'] ?? '') !== '' ? (string) $s['branch'] : 'gh-pages', $secret('token'), (string) ($s['domain'] ?? ''), $sleep),
             'gitlab' => new GitLabPagesTransport($http ?? new KeepAliveHttp(120), (string) ($s['url'] ?? ''), (string) $s['project'],
@@ -132,6 +131,10 @@ final class Deployer
         $tmp = $this->copy->app()->varDir . '/desktop-deploy-' . bin2hex(random_bytes(4));
         try {
             $app = $this->copy->app();
+            $transport = ($this->make)($target);
+            if ($transport instanceof ChecksServer && $targets->manifest($id) === null) {
+                $transport->checkServer();   // the first time: a question about the server comes before the long build
+            }
             $built = $this->build($app, $tmp, $status, $base);
             $files = [];
             $sub = SubFolder::for($target, $app);
@@ -148,7 +151,6 @@ final class Deployer
                 $files[$rel] = hash('sha256', $contents);
             }
 
-            $transport = ($this->make)($target);
             $whole = $transport instanceof WholeSite;
             $last = $targets->manifest($id)['files'] ?? [];
             $last = is_array($last) ? array_filter($last, 'is_string') : [];
@@ -205,6 +207,9 @@ final class Deployer
             return $result;
         } catch (DeployCancelled $e) {
             $status->write($base + ['state' => 'cancelled']);
+            throw $e;
+        } catch (UnknownServer $e) {
+            $status->write($base + ['state' => 'ask', 'setting' => $e->setting, 'key' => $e->key, 'host' => $e->host, 'about' => $e->about]);
             throw $e;
         } catch (\Throwable $e) {
             $message = $e instanceof DeployException ? $e->getMessage() : 'Publishing stopped: ' . $e->getMessage();

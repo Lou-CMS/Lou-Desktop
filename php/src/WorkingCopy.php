@@ -46,6 +46,7 @@ final class WorkingCopy
         $state = SiteState::load($this->dir);
         (new SiteHistory($this->dir))->bringIn();
         $this->writeEnv();
+        $this->buildHere();
         $plugins = $this->syncPlugins();
         $this->installOwnPlugins();
         $built = null;
@@ -55,6 +56,19 @@ final class WorkingCopy
         }
         return ['id' => $state->id, 'name' => $this->name(), 'admin' => $this->app()->adminPath(), 'built' => $built !== null,
             'lou' => App::VERSION, 'plugins' => $plugins];
+    }
+
+    /**
+     * The local build is always public/ in the working copy: site/config.php may name another folder for a server (or
+     * for harm), and a build replaces everything in it. var/settings.json wins over site/config.php.
+     */
+    private function buildHere(): void
+    {
+        $want = ['output_dir' => 'public', 'output_swap' => 'rename'];
+        $app = $this->app();
+        if (array_intersect_key($app->settings(), $want) != $want) {
+            Settings::update($app, static fn (array $s): array => $want + $s);
+        }
     }
 
     private const REBUILD = '/var/desktop-rebuild';

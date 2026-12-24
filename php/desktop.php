@@ -6,7 +6,10 @@ declare(strict_types=1);
  * Lou Desktop's PHP commands. The app (src-tauri) runs them with the bundled PHP; each prints one line of JSON:
  * {"ok": true, ...} or {"ok": false, "error": "message for the person"}.
  *
- *   php desktop.php open <site.lou> <working copy>    unpack (or resume the copy) and prepare; prints id, name, admin path
+ *   php desktop.php open <site.lou> <working copy> [<yes>]
+ *                                                     unpack (or resume the copy) and prepare; prints id, name, admin
+ *                                                     path, or "ask" when the site has code to ask about first
+ *                                                     (see SiteCode); <yes> is that question's token
  *   php desktop.php import <any.zip> <new.lou>        a new .lou from a server Lou backup or a site zip
  *   php desktop.php save <working copy> <site.lou>    pack site/ + .lou/ back into the file
  *                                                     (<site.lou> can also be a folder with site/ in it, see SiteFolder)
@@ -28,6 +31,7 @@ use LouDesktop\CoreUpdates;
 use LouDesktop\Deploy\Deployer;
 use LouDesktop\Secrets;
 use LouDesktop\Export;
+use LouDesktop\SiteCode;
 use LouDesktop\SiteFile;
 use LouDesktop\SiteFolder;
 use LouDesktop\SiteHistory;
@@ -63,11 +67,26 @@ try {
     switch ($args[0] ?? '') {
         case 'open':
             $copy = new WorkingCopy($arg(2));
+            $code = new SiteCode($arg(2));
+            $yes = $args[3] ?? '';
+            // before the copy is touched, and again on what is about to run: names in a zip can differ from the
+            // files they become, and a copy may be older than this check
+            $resumed = !is_dir($arg(1)) && $copy->canResume($arg(1));
+            $ask = $resumed ? null : $code->ask(is_dir($arg(1)) ? SiteCode::inFolder($arg(1)) : SiteCode::inFile($arg(1)), $yes);
+            if ($ask !== null) {
+                out(['ok' => true, 'ask' => $ask]);
+            }
+            $check = static function () use ($code, $arg, $yes): void {
+                $ask = $code->ask(SiteCode::inFolder($arg(2)), $yes);
+                if ($ask !== null) {
+                    out(['ok' => true, 'ask' => $ask]);
+                }
+            };
             if (is_dir($arg(1))) {
                 $r = (new SiteFolder($arg(1), $arg(2)))->open();
+                $check();
                 out(['ok' => true, 'resumed' => $r['changed'] === 0, 'recovered' => $r['aside']] + $copy->prepare());
             }
-            $resumed = $copy->canResume($arg(1));
             $recovered = null;
             if (!$resumed) {
                 // the file changed since this copy last saw it: it wins, but unsaved changes in the copy are kept aside
@@ -77,6 +96,7 @@ try {
                 SiteFile::open($arg(1), $arg(2));
                 $copy->siteChanged();
             }
+            $check();
             $prepared = $copy->prepare();
             if (!$resumed) {
                 $copy->markSaved($arg(1));
@@ -99,7 +119,7 @@ try {
                         $build = $e->getMessage();
                     }
                 }
-                out(['ok' => true, 'build_error' => $build, 'files' => $r['written'], 'changed' => $r['changed'], 'recovered' => $r['aside'], 'ms' => intdiv(hrtime(true) - $t, 1_000_000)]);
+                out(['ok' => true, 'build_error' => $build, 'files' => $r['written'], 'changed' => $r['changed'], 'recovered' => $r['aside'], 'held' => $r['held'], 'ms' => intdiv(hrtime(true) - $t, 1_000_000)]);
             }
             $n = SiteFile::save($arg(1), $arg(2));
             (new WorkingCopy($arg(1)))->markSaved($arg(2));

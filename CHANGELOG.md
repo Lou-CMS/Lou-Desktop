@@ -23,6 +23,10 @@ files to any web host.
   A progress bar shows building and sending from the start, and Cancel stops it; the next try sends the rest.
   The Publish page says how many files changed for each place; Publish everything is there for when files on the server
   were changed or deleted by other means.
+- Safe to open sites from other people: when a site's templates hold code a normal Lou site doesn't need, Lou Desktop
+  asks before any of it runs. A saved password only ever goes to the server it was typed for, also when a site's file
+  comes back with another server in it.
+- FTPS checks the server's certificate, and SFTP asks about a server it doesn't know yet, before the password is sent.
 - GitHub Pages: works at owner.github.io/repository/ too, starts with a new and empty repository, and is quick: pages
   and styles travel a hundred at a time, pictures several at once. Its card says which address the site has there.
   A domain of your own is a setting of that place: a site address in Settings alone never redirects GitHub's one.

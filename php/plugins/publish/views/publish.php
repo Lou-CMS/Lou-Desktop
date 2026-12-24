@@ -29,6 +29,8 @@ $run = static function (string $id, string $label, bool $primary, bool $all, str
   <?= $t('What did arrive is remembered: the next try sends the rest.') ?></div>
 <?php elseif (($status['state'] ?? '') === 'cancelled'): ?>
 <div class="alert"><?= $t('Publishing to {name} was cancelled.', ['name' => (string) ($status['name'] ?? '')]) ?> <?= $t('Files that were already sent stay there. The next try sends the rest.') ?></div>
+<?php elseif (($status['state'] ?? '') === 'ask'): ?>
+<div class="alert"><?= $t('Publishing to {name} waits for your answer.', ['name' => (string) ($status['name'] ?? '')]) ?> <a href="<?= $self ?>?r=publish-status"><?= $t('Check the server') ?></a></div>
 <?php elseif ($status !== null && ($status['state'] ?? '') !== 'done'): ?>
 <div class="alert"><?= $t('Publishing stopped (the app was closed?). The next try carries on.') ?></div>
 <?php endif ?>

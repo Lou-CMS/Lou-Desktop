@@ -52,7 +52,7 @@ final class AdminPages
         $secretsSaved = [];
         foreach (Targets::TYPES[$type]['settings'] as $field => $def) {
             if ($def[1] === 'secret' && $target !== null) {
-                $secretsSaved[$field] = $this->secrets()->get("target.{$target['id']}.$field") !== null;
+                $secretsSaved[$field] = Targets::secret($target, $field, $this->secrets()) !== null;
             }
         }
         return $this->a->page($target ? $this->a->tr('Change {name}', ['name' => $target['name']]) : $this->a->tr('New target'), 'target', [
@@ -104,6 +104,19 @@ final class AdminPages
             return $this->a->done('publish', $e->getMessage());
         }
         return $this->a->done('publish-status', '');
+    }
+
+    /** "This is my server" after a publish stopped to ask (state "ask"): remember its key and publish. */
+    public function rPostPublishTrust(): Response
+    {
+        $s = (new Status($this->work()))->read() ?? [];
+        $id = (string) $this->a->req->input('id');
+        // the key comes from the question that was asked, and only while it is still that question
+        if (($s['state'] ?? '') !== 'ask' || ($s['target'] ?? null) !== $id || !hash_equals((string) ($s['key'] ?? ''), (string) $this->a->req->input('key'))) {
+            return $this->a->done('publish', $this->a->tr('Something changed meanwhile. Publish again.'));
+        }
+        (new Targets($this->work()))->remember($id, (string) $s['setting'], (string) $s['key']);
+        return $this->rPostPublishRun();
     }
 
     /** Cancel on the progress page. The deploy stops before its next file. */

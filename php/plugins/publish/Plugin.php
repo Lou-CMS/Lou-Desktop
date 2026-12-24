@@ -17,7 +17,7 @@ final class Plugin implements \Lou\Plugin\Plugin
     public function register(Registry $r): void
     {
         foreach ([['GET', 'publish'], ['GET', 'publish-target'], ['GET', 'publish-status'], ['POST', 'publish-target'],
-                     ['POST', 'publish-target-delete'], ['POST', 'publish-run'], ['POST', 'publish-cancel'],
+                     ['POST', 'publish-target-delete'], ['POST', 'publish-run'], ['POST', 'publish-cancel'], ['POST', 'publish-trust'],
                      ['GET', 'keep-history'], ['POST', 'keep-history']] as [$method, $route]) {
             $r->adminRoute($method, $route, AdminPages::class, 'editor');
         }

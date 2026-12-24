@@ -41,6 +41,9 @@ final class ZipTransport implements Transport
 
     public function put(string $rel, string $localFile): void
     {
+        if (!Deployer::safeRel($rel)) {
+            throw new DeployException("Refusing the path $rel.");
+        }
         $this->zip?->addFile($localFile, $rel);
         if (preg_match('/\.(jpe?g|png|webp|avif|gif|woff2?|mp4|webm|pdf|zip)$/i', $rel)) {
             $this->zip?->setCompressionName($rel, \ZipArchive::CM_STORE);

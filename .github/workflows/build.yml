@@ -167,13 +167,16 @@ jobs:
           echo "$out"
           if echo "$out" | grep -q '"ok":false' && echo "$out" | grep -q 'failed:'; then exit 1; fi
 
-      # real FTP and SFTP servers for the publish tests (Linux only; the PHP code is the same everywhere)
-      - name: Test servers (FTP, SFTP)
+      # real FTP, FTPS and SFTP servers for the publish tests (Linux only; the PHP code is the same everywhere)
+      - name: Test servers (FTP, FTPS, SFTP)
         if: startsWith(matrix.os, 'ubuntu')
         run: |
           pip install --quiet pyftpdlib
           mkdir -p "$RUNNER_TEMP/ftproot"
           nohup python3 -m pyftpdlib -p 2121 -u lou -P ftp-secret -d "$RUNNER_TEMP/ftproot" -w > "$RUNNER_TEMP/ftp.log" 2>&1 &
+          pip install --quiet pyopenssl
+          mkdir -p "$RUNNER_TEMP/ftpsroot"
+          nohup python3 php/tests/ftps-server.py 2123 lou ftps-secret "$RUNNER_TEMP/ftpsroot" > "$RUNNER_TEMP/ftps.log" 2>&1 &
           sudo apt-get install -y -q openssh-server > /dev/null
           sudo useradd -m lousftp
           echo 'lousftp:sftp-secret' | sudo chpasswd
@@ -182,6 +185,7 @@ jobs:
           sudo /usr/sbin/sshd -f "$RUNNER_TEMP/sshd_config"
           sleep 1
           echo "LOU_DESKTOP_TEST_FTP=127.0.0.1 2121 lou ftp-secret" >> "$GITHUB_ENV"
+          echo "LOU_DESKTOP_TEST_FTPS=127.0.0.1 2123 lou ftps-secret" >> "$GITHUB_ENV"
           echo "LOU_DESKTOP_TEST_SFTP=127.0.0.1 2222 lousftp sftp-secret" >> "$GITHUB_ENV"
 
       - name: PHP tests and benchmark with the static PHP

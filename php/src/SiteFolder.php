@@ -23,6 +23,9 @@ final class SiteFolder
 
     private string $aside = '';
 
+    /** @var list<string> code files left in the folder by save(), see SiteCode */
+    private array $held = [];
+
     public function __construct(private readonly string $folder, private readonly string $copy)
     {
     }
@@ -34,7 +37,7 @@ final class SiteFolder
         return $this->sync(false);
     }
 
-    /** Write the working copy's changes to the folder. @return array{written: int, changed: int, aside: ?string} changed: files taken from the folder */
+    /** Write the working copy's changes to the folder. @return array{written: int, changed: int, aside: ?string, held: list<string>} changed: files taken from the folder; held: left there, the person has to allow them first */
     public function save(): array
     {
         if (!is_file("$this->copy/site/config.php")) {
@@ -42,7 +45,7 @@ final class SiteFolder
         }
         // also stops a folder that went away (a USB stick, a renamed folder) from looking like "every file deleted"
         $this->check();
-        return $this->sync(true);
+        return $this->sync(true) + ['held' => $this->held];
     }
 
     /** Put the site into a folder that has none yet ("Save as folder"). */
@@ -81,12 +84,18 @@ final class SiteFolder
         $theirs = self::files($this->folder);
         $next = $base;
         $toFolder = $toCopy = [];
+        $code = new SiteCode($this->copy);
         foreach (array_keys($ours + $theirs + $base) as $rel) {
             $rel = (string) $rel;
             [$o, $t, $b] = [$ours[$rel] ?? null, $theirs[$rel] ?? null, $base[$rel] ?? null];
             if ($o === $t) {
                 $next[$rel] = $o;
             } elseif ($o === $b) {
+                if ($save && $t !== null && !$code->allows($this->folder, $rel)) {
+                    // the site is open, so its code would run at once: the next opening asks about it
+                    $this->held[] = substr($rel, 5);
+                    continue;
+                }
                 $toCopy[$rel] = $t;
             } elseif ($t === $b) {
                 if ($save) {
