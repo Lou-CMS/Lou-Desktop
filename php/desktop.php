@@ -166,6 +166,11 @@ try {
         case 'check':
             $want = ['pdo_sqlite', 'gd', 'curl', 'mbstring', 'zip', 'dom', 'openssl', 'sodium', 'ftp', 'exif', 'iconv', 'fileinfo'];
             $missing = array_values(array_filter($want, static fn (string $e): bool => !extension_loaded($e)));
+            // the FTP target sends with curl, and curl can be built without FTP
+            $curl = function_exists('curl_version') ? (array) curl_version() : [];
+            if (!in_array('ftp', $curl['protocols'] ?? [], true) || (($curl['features'] ?? 0) & CURL_VERSION_SSL) === 0) {
+                $missing[] = 'curl with FTP and TLS';
+            }
             out(['ok' => $missing === [] && function_exists('imagewebp'), 'php' => PHP_VERSION, 'os' => PHP_OS_FAMILY,
                 'missing' => $missing, 'webp' => function_exists('imagewebp'), 'extensions' => get_loaded_extensions()]);
         default:
