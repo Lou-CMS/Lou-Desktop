@@ -91,6 +91,43 @@ final class SiteFile
         }
     }
 
+    /**
+     * Some files of a site file, without unpacking it.
+     * @param callable(string): bool $want by path (site/…)
+     * @return array<string, string> path → contents
+     */
+    public static function read(string $file, callable $want, int $maxBytes): array
+    {
+        $zip = new \ZipArchive();
+        if (!is_file($file) || $zip->open($file, \ZipArchive::RDONLY) !== true) {
+            throw new DesktopException('This file cannot be opened as a Lou site: it is not a zip file.');
+        }
+        try {
+            $prefix = self::prefix($zip);
+            if ($zip->numFiles > self::MAX_FILES) {
+                throw new DesktopException('This file holds too many files to be a Lou site.');
+            }
+            $out = [];
+            for ($i = 0; $i < $zip->numFiles; $i++) {
+                $name = (string) $zip->getNameIndex($i);
+                $rel = str_starts_with($name, $prefix) ? substr($name, strlen($prefix)) : '';
+                if (!$want($rel)) {
+                    continue;
+                }
+                $contents = $zip->getFromIndex($i, $maxBytes + 1);
+                if ($contents !== false && strlen($contents) > $maxBytes) {
+                    throw new DesktopException("This site has a code file that is too large to check: $rel");
+                }
+                if ($contents !== false) {   // what can't be read (a password, damage) is open()'s to explain
+                    $out[$rel] = $contents;
+                }
+            }
+            return $out;
+        } finally {
+            $zip->close();
+        }
+    }
+
     /** Pack the working copy's site/ and .lou/ into $file: written next to it first, then swapped in. */
     public static function save(string $dir, string $file): int
     {

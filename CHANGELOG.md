@@ -11,12 +11,30 @@ files to any web host.
 
 ### New
 
-- Sites are single `.lou` files (double-click to open), or folders. One window per site.
-- Import a site zip or a backup from a Lou server; export the website as a zip for any host or for a Lou server.
+- Sites are single `.lou` files (double-click to open), or plain folders for sites kept in Git
+  (File → Open folder, Save as folder). One window per site.
+- New site starts from a company site or a text-only blog.
+- Import a site zip or a backup from a Lou server; export the website as a zip for any host. A .lou file holds the
+  same site/ folder a Lou server uses, so it can be uploaded as the site zip when installing Lou on a server.
 - The same Lou admin as on a server, without logging in. Lou fixes of the bundled line come from Lou's signed
   releases (Check for updates).
 - Publish to a folder, a zip file, FTP/FTPS, SFTP, GitHub Pages, GitLab Pages, Netlify or Cloudflare Pages. Only
   changed files are sent. Passwords and tokens are kept in the system's keychain, never in the site.
+  A progress bar shows building and sending from the start, and Cancel stops it; the next try sends the rest.
+  The Publish page says how many files changed for each place; Publish everything is there for when files on the server
+  were changed or deleted by other means.
+- Safe to open sites from other people: when a site's templates hold code a normal Lou site doesn't need, Lou Desktop
+  asks before any of it runs. A saved password only ever goes to the server it was typed for, also when a site's file
+  comes back with another server in it.
+- FTPS checks the server's certificate, and SFTP asks about a server it doesn't know yet, before the password is sent.
+- GitHub Pages: works at owner.github.io/repository/ too, starts with a new and empty repository, and is quick: pages
+  and styles travel a hundred at a time, pictures several at once. Its card says which address the site has there.
+  A domain of your own is a setting of that place: a site address in Settings alone never redirects GitHub's one.
+- The top bar links to the copy on this computer and to the published site.
+- The host gets its settings too: on Netlify and Cloudflare Pages the security headers and real redirects (_headers,
+  _redirects); on Apache web hosts, with a tick box, the same in .htaccess plus the site's own not-found page.
+- File → Keep history with the site…: the change history can travel in the .lou file (or the site's folder), so earlier
+  versions can be undone on another computer too. Off by default.
 - Lou Desktop updates itself from its signed GitHub releases (installer and AppImage); the portable zip and Scoop
   update the Scoop way.
 - Windows x64 (installer or portable zip, Scoop), macOS Apple silicon and Intel, Linux x64 (AppImage or .deb).
@@ -27,4 +45,8 @@ files to any web host.
 - Closing the last site window quits Lou Desktop.
 - A tidier start window: recent sites show when they were opened; updates are one quiet line, with a card only
   when there is something to install (portable copies get the Scoop command and a download link).
-- Comes with Lou 0.13.0.
+- Connect Claude Desktop or another assistant app (Help → Connect an AI assistant): it works on the site open in
+  Lou Desktop through Lou's MCP tools, and its changes wait in Review. For Claude Desktop also as an add-on (.mcpb).
+- Publish targets for a folder or a zip file have a Browse… button with the system's folder picker or save dialog.
+- Recent sites: the 5 last opened. Right click one to open it, show it in its folder or remove it from the list.
+- Comes with Lou 0.14.0.

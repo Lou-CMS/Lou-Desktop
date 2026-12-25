@@ -10,6 +10,8 @@ name: Build
 #
 # Static PHP takes 15 to 30 minutes to build, so each one built is kept as an asset of the "static-php" pre-release
 # (named after craft.yml's hash) and later builds download it; it's built again only when craft.yml changes.
+# Test builds are for Windows only. All platforms are built when the version has its section in CHANGELOG.md (a release)
+# and when the workflow is started by hand (Actions → Build → Run workflow).
 # Branches build through their pull request only, so a push doesn't build the same commit twice.
 on:
   push:
@@ -25,33 +27,38 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  platforms:
+    name: platforms
+    runs-on: ubuntu-24.04
+    outputs:
+      list: ${{ steps.pick.outputs.list }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Windows only, or all of them
+        id: pick
+        run: |
+          list='[
+            {"name": "windows-x64", "os": "windows-2022", "target": "x86_64-pc-windows-msvc", "spc": "spc-windows-x64.exe", "bundles": "nsis"},
+            {"name": "linux-x64", "os": "ubuntu-22.04", "target": "x86_64-unknown-linux-gnu", "spc": "spc-linux-x86_64", "bundles": "appimage,deb"},
+            {"name": "macos-arm64", "os": "macos-15", "target": "aarch64-apple-darwin", "spc": "spc-macos-aarch64", "bundles": "app,dmg"},
+            {"name": "macos-x64", "os": "macos-15-intel", "target": "x86_64-apple-darwin", "spc": "spc-macos-x86_64", "bundles": "app,dmg"}
+          ]'
+          if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] && ! php php/release.php notes "$(php php/release.php version)" > /dev/null 2>&1; then
+            list=$(jq '[.[] | select(.name == "windows-x64")]' <<< "$list")
+          fi
+          echo "list=$(jq -c . <<< "$list")" >> "$GITHUB_OUTPUT"
+
   build:
     name: ${{ matrix.name }}
+    needs: platforms
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: linux-x64
-            os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-            spc: spc-linux-x86_64
-            bundles: appimage,deb
-          - name: windows-x64
-            os: windows-2022
-            target: x86_64-pc-windows-msvc
-            spc: spc-windows-x64.exe
-            bundles: nsis
-          - name: macos-arm64
-            os: macos-15
-            target: aarch64-apple-darwin
-            spc: spc-macos-aarch64
-            bundles: app,dmg
-          - name: macos-x64
-            os: macos-15-intel
-            target: x86_64-apple-darwin
-            spc: spc-macos-x86_64
-            bundles: app,dmg
+        include: ${{ fromJSON(needs.platforms.outputs.list) }}
     defaults:
       run:
         shell: bash
@@ -64,6 +71,17 @@ jobs:
         with:
           persist-credentials: false
           submodules: true
+
+      # Git for Windows writes \r\n into text files. These two folders go into the app, and Lou looks for whole lines in
+      # its own .htaccess (the error pages were lost). Only these two: craft.yml's hash names the kept static PHP.
+      - name: Unix line ends in what ships (Windows)
+        if: startsWith(matrix.os, 'windows')
+        run: |
+          git config --global core.autocrlf false
+          git rm -rq --cached php && rm -rf php && git reset -q -- php && git checkout -q -- php
+          git -C lou rm -rfq . && git -C lou reset -q --hard
+          if grep -q $'\r' lou/stubs/.htaccess php/desktop.php; then echo "still \\r\\n"; exit 1; fi
+          git status --short
 
       # ------------------------------------------------------------ static PHP
       # the one built before for this craft.yml, from the static-php pre-release (see the top of this file)
@@ -149,13 +167,16 @@ jobs:
           echo "$out"
           if echo "$out" | grep -q '"ok":false' && echo "$out" | grep -q 'failed:'; then exit 1; fi
 
-      # real FTP and SFTP servers for the publish tests (Linux only; the PHP code is the same everywhere)
-      - name: Test servers (FTP, SFTP)
+      # real FTP, FTPS and SFTP servers for the publish tests (Linux only; the PHP code is the same everywhere)
+      - name: Test servers (FTP, FTPS, SFTP)
         if: startsWith(matrix.os, 'ubuntu')
         run: |
           pip install --quiet pyftpdlib
           mkdir -p "$RUNNER_TEMP/ftproot"
           nohup python3 -m pyftpdlib -p 2121 -u lou -P ftp-secret -d "$RUNNER_TEMP/ftproot" -w > "$RUNNER_TEMP/ftp.log" 2>&1 &
+          pip install --quiet pyopenssl
+          mkdir -p "$RUNNER_TEMP/ftpsroot"
+          nohup python3 php/tests/ftps-server.py 2123 lou ftps-secret "$RUNNER_TEMP/ftpsroot" > "$RUNNER_TEMP/ftps.log" 2>&1 &
           sudo apt-get install -y -q openssh-server > /dev/null
           sudo useradd -m lousftp
           echo 'lousftp:sftp-secret' | sudo chpasswd
@@ -164,6 +185,7 @@ jobs:
           sudo /usr/sbin/sshd -f "$RUNNER_TEMP/sshd_config"
           sleep 1
           echo "LOU_DESKTOP_TEST_FTP=127.0.0.1 2121 lou ftp-secret" >> "$GITHUB_ENV"
+          echo "LOU_DESKTOP_TEST_FTPS=127.0.0.1 2123 lou ftps-secret" >> "$GITHUB_ENV"
           echo "LOU_DESKTOP_TEST_SFTP=127.0.0.1 2222 lousftp sftp-secret" >> "$GITHUB_ENV"
 
       - name: PHP tests and benchmark with the static PHP
@@ -213,6 +235,8 @@ jobs:
             echo "::notice::No TAURI_SIGNING_PRIVATE_KEY secret: built without update files"
           fi
           start=$(date +%s)
+          # the Rust cache can hold the installers of an earlier version, which must not end up as this one's
+          rm -rf target/release/bundle
           cargo tauri build --bundles ${{ matrix.bundles }} "${updater[@]}"
           echo "APP_BUILD_SECONDS=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
 
@@ -258,10 +282,30 @@ jobs:
             portable/lou-php.exe -n portable/php-scripts/desktop.php check | tee check.json
             LOU_DESKTOP_UPDATES="$RUNNER_TEMP/lou-core" portable/lou-php.exe -n portable/php-scripts/desktop.php core | tee core.json
             grep -q '"ok":true' check.json && grep -q '"ok":true' core.json
+            lou=$(sed -n "s/.*const VERSION = '\(.*\)';.*/\1/p" lou/src/App.php)
+            if [ -z "$lou" ] || ! grep -q "\"version\":\"$lou\"" core.json; then
+              echo "::error::the installer doesn't have this version's files (Lou $lou expected)"
+              exit 1
+            fi
             (cd portable && 7z a -tzip "../dist/$n-portable.zip" . > /dev/null)
             echo "$main" > dist/windows-exe.txt
           fi
           ls -la dist
+
+      - name: Assistants (lou-desktop mcp over stdio)
+        timeout-minutes: 2
+        run: |
+          # the built program, the way an assistant app starts it: no window, MCP on stdin/stdout
+          case "${{ matrix.name }}" in
+            windows-*) exe="portable/$(cat dist/windows-exe.txt)" ;;
+            macos-*) app=$(ls -d src-tauri/target/release/bundle/macos/*.app); exe="$app/Contents/MacOS/$(ls "$app/Contents/MacOS" | grep -v '^lou-php' | head -n 1)" ;;
+            *) exe=src-tauri/target/release/lou-desktop ;;
+          esac
+          printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"ci"}}}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+            '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_open_sites","arguments":{}}}' | "$exe" mcp > mcp.txt
+          head -c 600 mcp.txt; echo
+          grep -q '"name":"lou-desktop"' mcp.txt && grep -q '"describe_site"' mcp.txt && grep -q 'No site is open' mcp.txt
 
       - name: Rust tests (secrets broker)
         if: startsWith(matrix.os, 'ubuntu')

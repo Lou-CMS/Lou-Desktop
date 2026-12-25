@@ -63,6 +63,23 @@ final class Status
         return !$free;
     }
 
+    /** Cancel on the progress page: the running deploy looks for this mark between files and stops. */
+    public function cancel(): void
+    {
+        touch("$this->work/var/deploy-cancel");
+    }
+
+    public function cancelled(): bool
+    {
+        clearstatcache(true, "$this->work/var/deploy-cancel");
+        return is_file("$this->work/var/deploy-cancel");
+    }
+
+    public function forgetCancel(): void
+    {
+        @unlink("$this->work/var/deploy-cancel");
+    }
+
     /** @param array<string, mixed> $data */
     public function write(array $data): void
     {

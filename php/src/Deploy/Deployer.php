@@ -4,8 +4,9 @@ declare(strict_types=1);
 
 namespace LouDesktop\Deploy;
 
+use Lou\App;
 use Lou\Build\Builder;
-use Lou\Http\CurlHttpClient;
+use Lou\Build\BuildLock;
 use Lou\Http\HttpClient;
 use Lou\Build\StaticExport;
 use Lou\View;
@@ -37,8 +38,7 @@ final class Deployer
     ) {
         $this->make = $make !== null
             ? fn (array $t): Transport => $make($t, $this->secrets)
-            : fn (array $t): Transport => self::transport($t, $this->secrets, $this->targets(),
-                $this->copy->app()->baseUrlConfigured() ? (string) parse_url((string) $this->copy->app()->config['base_url'], PHP_URL_HOST) : '');
+            : fn (array $t): Transport => self::transport($t, $this->secrets);
     }
 
     public function targets(): Targets
@@ -58,7 +58,7 @@ final class Deployer
             'folder' => FolderTransport::check((string) ($settings['path'] ?? '')),
             'zip'    => ZipTransport::check((string) ($settings['path'] ?? '')),
             'ftp', 'sftp' => self::serverProblem($settings),
-            'github' => GitHubPagesTransport::check((string) ($settings['repo'] ?? ''), (string) ($settings['branch'] ?? '')),
+            'github' => GitHubPagesTransport::check((string) ($settings['repo'] ?? ''), (string) ($settings['branch'] ?? ''), (string) ($settings['domain'] ?? '')),
             'gitlab' => GitLabPagesTransport::check((string) ($settings['url'] ?? ''), (string) ($settings['project'] ?? ''), (string) ($settings['branch'] ?? '')),
             'netlify' => NetlifyTransport::check((string) ($settings['site'] ?? '')),
             'cloudflare' => CloudflarePagesTransport::check((string) ($settings['account'] ?? ''), (string) ($settings['project'] ?? ''), (string) ($settings['branch'] ?? '')),
@@ -82,31 +82,30 @@ final class Deployer
 
     /**
      * @param array<string, mixed> $target
-     * @param ?Targets $targets where the transport may write back what it learns (an SFTP host key)
      * @param ?\Closure(float): void $sleep for tests: the pause between tries and status checks
      */
-    public static function transport(array $target, Secrets $secrets, ?Targets $targets = null, string $siteHost = '', ?HttpClient $http = null, ?\Closure $sleep = null): Transport
+    public static function transport(array $target, Secrets $secrets, ?HttpClient $http = null, ?\Closure $sleep = null): Transport
     {
         $s = $target['settings'];
-        $id = (string) $target['id'];
-        $secret = static fn (string $f): string => (string) $secrets->get("target.$id.$f");
+        $secret = static fn (string $f): string => (string) Targets::secret($target, $f, $secrets);
+        if (Targets::moved($target, $secrets)) {
+            throw new DeployException('The password or token saved for this place belongs to another server than the one it names now. '
+                . 'Check the server under Change, and type the password or token again. Nothing was sent.');
+        }
         $port = static fn (int $default): int => ($s['port'] ?? '') !== '' ? (int) $s['port'] : $default;
         return match ($target['type']) {
             'folder' => new FolderTransport((string) $s['path']),
             'zip'    => new ZipTransport((string) $s['path']),
             'ftp'    => new FtpTransport((string) $s['host'], $port(21), (string) $s['user'], $secret('password'),
-                (string) ($s['folder'] ?? ''), (bool) ($s['secure'] ?? true)),
+                (string) ($s['folder'] ?? ''), (bool) ($s['secure'] ?? true), (string) ($s['cert_key'] ?? '')),
             'sftp'   => new SftpTransport((string) $s['host'], $port(22), (string) $s['user'], $secret('password'), $secret('private_key'),
-                (string) ($s['folder'] ?? ''), (string) ($s['host_key'] ?? ''),
-                static function (string $fp) use ($targets, $id): void {
-                    $targets?->remember($id, 'host_key', $fp);
-                }),
-            'github' => new GitHubPagesTransport($http ?? new CurlHttpClient(60), (string) $s['repo'],
-                ($s['branch'] ?? '') !== '' ? (string) $s['branch'] : 'gh-pages', $secret('token'), $siteHost),
-            'gitlab' => new GitLabPagesTransport($http ?? new CurlHttpClient(120), (string) ($s['url'] ?? ''), (string) $s['project'],
+                (string) ($s['folder'] ?? ''), (string) ($s['host_key'] ?? '')),
+            'github' => new GitHubPagesTransport($http ?? new KeepAliveHttp(60), (string) $s['repo'],
+                ($s['branch'] ?? '') !== '' ? (string) $s['branch'] : 'gh-pages', $secret('token'), (string) ($s['domain'] ?? ''), $sleep),
+            'gitlab' => new GitLabPagesTransport($http ?? new KeepAliveHttp(120), (string) ($s['url'] ?? ''), (string) $s['project'],
                 (string) ($s['branch'] ?? ''), $secret('token'), $sleep),
-            'netlify' => new NetlifyTransport($http ?? new CurlHttpClient(120), (string) $s['site'], $secret('token'), $sleep),
-            'cloudflare' => new CloudflarePagesTransport($http ?? new CurlHttpClient(120), (string) $s['account'], (string) $s['project'],
+            'netlify' => new NetlifyTransport($http ?? new KeepAliveHttp(120), (string) $s['site'], $secret('token'), $sleep),
+            'cloudflare' => new CloudflarePagesTransport($http ?? new KeepAliveHttp(120), (string) $s['account'], (string) $s['project'],
                 (string) ($s['branch'] ?? ''), $secret('token'), $sleep),
             default  => throw new DeployException('Unknown kind of target.'),
         };
@@ -131,15 +130,27 @@ final class Deployer
         $base = ['target' => $id, 'name' => $target['name']];
         $tmp = $this->copy->app()->varDir . '/desktop-deploy-' . bin2hex(random_bytes(4));
         try {
-            $status->write($base + ['state' => 'running', 'step' => 'build']);
             $app = $this->copy->app();
-            $built = (new Builder($app))->build(View::MODE_LIVE, $tmp);
+            $transport = ($this->make)($target);
+            if ($transport instanceof ChecksServer && $targets->manifest($id) === null) {
+                $transport->checkServer();   // the first time: a question about the server comes before the long build
+            }
+            $built = $this->build($app, $tmp, $status, $base);
             $files = [];
+            $sub = SubFolder::for($target, $app);
             foreach ((new StaticExport($app))->files($tmp) as $rel) {
+                if ($sub !== null && SubFolder::touches($rel)) {
+                    $contents = $sub->contents($rel, (string) file_get_contents("$tmp/$rel"));
+                    unlink("$tmp/$rel");   // may be a hard link to the site's own file, which must stay as it is
+                    file_put_contents("$tmp/$rel", $contents);
+                }
                 $files[$rel] = (string) hash_file('sha256', "$tmp/$rel");
             }
+            foreach (HostFiles::for($target, $app, $tmp) as $rel => $contents) {
+                file_put_contents("$tmp/$rel", $contents);
+                $files[$rel] = hash('sha256', $contents);
+            }
 
-            $transport = ($this->make)($target);
             $whole = $transport instanceof WholeSite;
             $last = $targets->manifest($id)['files'] ?? [];
             $last = is_array($last) ? array_filter($last, 'is_string') : [];
@@ -159,6 +170,10 @@ final class Deployer
                 usort($send, static fn (string $a, string $b): int => [self::isPage($a), $a] <=> [self::isPage($b), $b]);
                 $total = count($send) + count($remove);
                 foreach ($send as $rel) {
+                    self::stopIfCancelled($status);
+                    if (basename($rel) === '.htaccess' && !isset($last[$rel]) && $transport instanceof SetsAside && $transport->setAside($rel, HostFiles::ASIDE)) {
+                        $built['warnings'][] = "There was a $rel file already. It is still there, as $rel" . HostFiles::ASIDE . '.';
+                    }
                     $transport->put($rel, "$tmp/$rel");
                     if (!$whole) {
                         $done[$rel] = $files[$rel];
@@ -167,6 +182,7 @@ final class Deployer
                     $this->progress($status, $base, ++$n, $total, $rel);
                 }
                 foreach ($remove as $rel) {
+                    self::stopIfCancelled($status);
                     $transport->delete($rel);
                     unset($done[$rel]);
                     $this->progress($status, $base, ++$n, $total, $rel);
@@ -189,13 +205,52 @@ final class Deployer
                 'ms' => intdiv(hrtime(true) - $t0, 1_000_000), 'warnings' => array_values($built['warnings'])];
             $status->write(['state' => 'done'] + $result);
             return $result;
+        } catch (DeployCancelled $e) {
+            $status->write($base + ['state' => 'cancelled']);
+            throw $e;
+        } catch (UnknownServer $e) {
+            $status->write($base + ['state' => 'ask', 'setting' => $e->setting, 'key' => $e->key, 'host' => $e->host, 'about' => $e->about]);
+            throw $e;
         } catch (\Throwable $e) {
             $message = $e instanceof DeployException ? $e->getMessage() : 'Publishing stopped: ' . $e->getMessage();
             $status->write($base + ['state' => 'failed', 'error' => $message]);
             throw $e instanceof DeployException ? $e : new DeployException($message, 0, $e);
         } finally {
             Files::removeDir($tmp);
+            $status->forgetCancel();
             $status->unlock();
+        }
+    }
+
+    /**
+     * Lou's live build into $tmp, in short parts so the progress page can show how far it is.
+     * @param array<string, mixed> $base
+     * @return array{pages: int, warnings: list<string>}
+     */
+    private function build(App $app, string $tmp, Status $status, array $base): array
+    {
+        $builder = new Builder($app);
+        $state = BuildLock::run($app, static fn (): array => $builder->begin(View::MODE_LIVE, $tmp));
+        try {
+            do {
+                $status->write($base + ['state' => 'running', 'step' => 'build', 'done' => (int) $state['next'], 'total' => (int) $state['total']]);
+                self::stopIfCancelled($status);
+                $rendered = BuildLock::run($app, static function () use ($builder, &$state): bool {
+                    return $builder->step($state, microtime(true) + 0.5);
+                });
+            } while (!$rendered);
+            $status->write($base + ['state' => 'running', 'step' => 'build', 'done' => (int) $state['total'], 'total' => (int) $state['total']]);
+            return BuildLock::run($app, static fn (): array => $builder->end($state));
+        } catch (\Throwable $e) {
+            $builder->abandon($state);
+            throw $e;
+        }
+    }
+
+    private static function stopIfCancelled(Status $status): void
+    {
+        if ($status->cancelled()) {
+            throw new DeployCancelled();
         }
     }
 

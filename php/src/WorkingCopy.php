@@ -34,7 +34,8 @@ final class WorkingCopy
 
     /**
      * Make the copy ready for the admin: the folders, the desktop profile, the official plugins of the Lou in use, and
-     * a local build when there is none or it was made by another Lou version (after a Lou update).
+     * a local build when there is none, the site was just read from its file or folder (siteChanged()), or it was made
+     * by another Lou version (after a Lou update).
      */
     public function prepare(): array
     {
@@ -43,21 +44,71 @@ final class WorkingCopy
         }
         Files::ensureDir("$this->dir/var");
         $state = SiteState::load($this->dir);
+        (new SiteHistory($this->dir))->bringIn();
         $this->writeEnv();
+        $this->buildHere();
         $plugins = $this->syncPlugins();
         $this->installOwnPlugins();
         $built = null;
-        if (!is_file($this->app()->outputDir() . '/index.html') || Updater::needsRebuild($this->app()) || $plugins !== []) {
+        if (is_file($this->dir . self::REBUILD) || !is_file($this->app()->outputDir() . '/index.html') || Updater::needsRebuild($this->app()) || $plugins !== []) {
             $built = (new Builder($this->app()))->build(View::MODE_LIVE);
+            @unlink($this->dir . self::REBUILD);
         }
         return ['id' => $state->id, 'name' => $this->name(), 'admin' => $this->app()->adminPath(), 'built' => $built !== null,
             'lou' => App::VERSION, 'plugins' => $plugins];
     }
 
+    /**
+     * The local build is always public/ in the working copy: site/config.php may name another folder for a server (or
+     * for harm), and a build replaces everything in it. var/settings.json wins over site/config.php.
+     */
+    private function buildHere(): void
+    {
+        $want = ['output_dir' => 'public', 'output_swap' => 'rename'];
+        $app = $this->app();
+        if (array_intersect_key($app->settings(), $want) != $want) {
+            Settings::update($app, static fn (array $s): array => $want + $s);
+        }
+    }
+
+    private const REBUILD = '/var/desktop-rebuild';
+
+    /** site/ changed without the admin: the local build is out of date until prepare() has built again (a mark on disk, so a failed build is tried again). */
+    public function siteChanged(): void
+    {
+        Files::ensureDir("$this->dir/var");
+        touch($this->dir . self::REBUILD);
+    }
+
+    /**
+     * This copy for another file or folder ("Save as"): drafts, history and caches come along, so the work goes on
+     * there. The original copy stays as it is. A copy left from an earlier site at the same path is moved aside.
+     */
+    public function copyTo(string $dir): void
+    {
+        if (is_dir($dir) && !@rename($dir, "$dir-old-" . date('YmdHis') . bin2hex(random_bytes(2)))) {
+            throw new DesktopException("Cannot move the old working copy $dir aside");
+        }
+        foreach (Files::listFiles($this->dir) as $rel) {
+            // each says how this copy relates to its own file or folder, or what runs in it
+            if (in_array($rel, ['var/desktop-file.json', 'var/desktop-folder.json', 'var/deploy-status.json', 'var/deploy.lock'], true)) {
+                continue;
+            }
+            Files::ensureDir(dirname("$dir/$rel"));
+            if (!copy("$this->dir/$rel", "$dir/$rel")) {
+                throw new DesktopException("Cannot copy $rel");
+            }
+            @touch("$dir/$rel", (int) filemtime("$this->dir/$rel"));
+        }
+    }
+
+    /** Lou Desktop's own plugins; .env.php names them as 'app_plugins', so Settings → Plugins says "Part of Lou Desktop" (Lou 0.13.1+). */
+    public const OWN_PLUGINS = ['publish'];
+
     /** Lou Desktop's own admin screens (Publish) as a local plugin of the working copy, always the app's copy, always on. */
     private function installOwnPlugins(): void
     {
-        foreach (['publish'] as $id) {
+        foreach (self::OWN_PLUGINS as $id) {
             $src = dirname(__DIR__) . "/plugins/$id";
             $dst = "$this->dir/local-plugins/$id";
             if (self::treeHash($src) !== self::treeHash($dst)) {
@@ -182,11 +233,12 @@ final class WorkingCopy
         $env = is_file($file) ? (static fn (string $f): mixed => require $f)($file) : [];
         $env = is_array($env) ? $env : [];
         // local plugins: Lou Desktop's own Publish screen is one (installOwnPlugins)
-        if (($env['profile'] ?? null) === App::PROFILE_DESKTOP && ($env['local_plugins'] ?? null) === true) {
+        if (($env['profile'] ?? null) === App::PROFILE_DESKTOP && ($env['local_plugins'] ?? null) === true && ($env['app_plugins'] ?? null) === self::OWN_PLUGINS) {
             return;
         }
         $env['profile'] = App::PROFILE_DESKTOP;
         $env['local_plugins'] = true;
+        $env['app_plugins'] = self::OWN_PLUGINS;
         Fs::write($file, "<?php\n\nreturn " . var_export($env, true) . ";\n");
     }
 

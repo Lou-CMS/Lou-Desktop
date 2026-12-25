@@ -21,10 +21,25 @@ function when(secs) {
   return d.toLocaleDateString();
 }
 
-// the last folders and the file, so the name of the site file shows even in a narrow window
-function shortPath(path) {
-  const parts = path.split(/[\\/]+/).filter(Boolean);
-  return parts.slice(-3).join(' › ');
+// the full path; when it doesn't fit, the middle goes: the drive and its first folder stay, then as much of the end as fits
+function fitPath(node) {
+  const path = node.dataset.path;
+  const fits = (text) => { node.textContent = text; return node.scrollWidth <= node.clientWidth; };
+  if (fits(path)) return;
+  const head = (path.match(/^(?:[\\/]{2}[^\\/]+[\\/][^\\/]+[\\/]|[a-z]:[\\/](?:[^\\/]+[\\/])?|\/[^/]+\/)/i) || [''])[0];
+  let from = head.length + 1;
+  let to = path.length;
+  while (from < to) {
+    const mid = (from + to) >> 1;
+    if (fits(head + '…' + path.slice(mid))) to = mid; else from = mid + 1;
+  }
+  // not half of an emoji or other character outside the basic plane
+  if (/[\uDC00-\uDFFF]/.test(path[from] || '')) from++;
+  node.textContent = head + '…' + path.slice(from);
+}
+
+function fitPaths() {
+  document.querySelectorAll('#recent .path').forEach(fitPath);
 }
 
 function hue(name) {
@@ -40,20 +55,90 @@ async function showRecent() {
   for (const site of list) {
     const badge = el('span', { className: 'badge', ariaHidden: 'true' }, (site.name.trim()[0] || '?').toUpperCase());
     badge.style.setProperty('--hue', hue(site.name));
+    const path = el('span', { className: 'path' });
+    path.dataset.path = site.path;
     const b = el('button', { type: 'button', title: site.path },
       badge,
-      el('span', { className: 'text' }, el('span', { className: 'name' }, site.name), el('span', { className: 'path' }, shortPath(site.path))),
+      el('span', { className: 'text' }, el('span', { className: 'name' }, site.name), path),
       el('span', { className: 'when' }, site.exists ? when(site.opened) : 'Not found'));
     const li = el('li', {}, b);
     if (site.exists) {
       b.addEventListener('click', () => invoke('open_recent', { path: site.path }));
     } else {
+      // not `disabled`: a disabled button gets no right click, and a missing site is the one to remove
       li.className = 'missing';
-      b.disabled = true;
+      b.setAttribute('aria-disabled', 'true');
     }
+    b.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      siteMenu(site, b, e.clientX, e.clientY);
+    });
     ul.append(li);
   }
   document.getElementById('recent-box').hidden = list.length === 0;
+  fitPaths();
+}
+
+// right click (or the menu key) on a recent site: open, show in folder, remove from the list
+let openMenu = null;
+
+function closeMenu(focusBack) {
+  if (!openMenu) return;
+  const { menu, from } = openMenu;
+  openMenu = null;
+  menu.remove();
+  if (focusBack) from.focus();
+}
+
+function siteMenu(site, from, x, y) {
+  closeMenu(false);
+  const item = (text, run, enabled = true) => {
+    const b = el('button', { type: 'button', role: 'menuitem', disabled: !enabled }, text);
+    b.addEventListener('click', () => { closeMenu(true); run(); });
+    return b;
+  };
+  const menu = el('div', { className: 'menu', role: 'menu', ariaLabel: site.name },
+    item('Open', () => invoke('open_recent', { path: site.path }), site.exists),
+    item('Show in folder', () => invoke('show_recent', { path: site.path }).catch(() => {}), site.exists),
+    el('hr'),
+    item('Remove from list', () => invoke('forget_recent', { path: site.path })));
+  document.body.append(menu);
+  // the menu key opens it at the item, a click where the pointer is; either way inside the window
+  if (!x && !y) { const r = from.getBoundingClientRect(); x = r.left + 24; y = r.bottom - 8; }
+  menu.style.left = Math.min(x, innerWidth - menu.offsetWidth - 8) + 'px';
+  menu.style.top = Math.min(y, innerHeight - menu.offsetHeight - 8) + 'px';
+  openMenu = { menu, from };
+  const items = [...menu.querySelectorAll('button:not(:disabled)')];
+  items[0].focus();
+  menu.addEventListener('keydown', (e) => {
+    const i = items.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length].focus();
+    } else if (e.key === 'Escape' || e.key === 'Tab') {
+      e.preventDefault();
+      closeMenu(true);
+    }
+  });
+}
+
+addEventListener('mousedown', (e) => { if (openMenu && !openMenu.menu.contains(e.target)) closeMenu(false); });
+addEventListener('blur', () => closeMenu(false));
+addEventListener('resize', () => { closeMenu(false); fitPaths(); });
+document.addEventListener('scroll', () => closeMenu(false), true);
+// the webview's own menu (Back, Refresh, Save as, Print) means nothing here; text fields keep theirs
+addEventListener('contextmenu', (e) => { if (!e.target.closest('input, textarea, code, pre')) e.preventDefault(); });
+
+// ------------------------------------------------------------------ opening a site
+
+async function showOpening() {
+  const names = await invoke('opening_sites');
+  document.body.classList.toggle('opening', names.length > 0);
+  document.getElementById('opening').replaceChildren(...(names.length === 0 ? [] : [
+    el('span', { className: 'icon', ariaHidden: 'true' }),
+    el('div', {}, el('strong', {}, 'Opening ' + names.join(', ') + '…'),
+      el('p', {}, 'The first time, Lou Desktop builds the whole site. With hundreds of pages that can take a while.')),
+  ]));
 }
 
 // ------------------------------------------------------------------ updates
@@ -170,9 +255,30 @@ async function showVersions() {
 }
 
 document.getElementById('check').addEventListener('click', check);
-document.getElementById('new').addEventListener('click', () => invoke('new_dialog'));
+// New site (the button, or File → New site): which starter site first, then where to save it
+function chooseStarter(show) {
+  document.getElementById('starters').hidden = !show;
+  document.getElementById('new').setAttribute('aria-expanded', String(show));
+  if (show) document.querySelector('#starters button').focus();
+}
+document.getElementById('new').addEventListener('click', () => chooseStarter(document.getElementById('starters').hidden));
+document.getElementById('starters').addEventListener('click', (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  chooseStarter(false);
+  invoke('new_dialog', { starter: b.dataset.starter });
+});
+document.getElementById('starters').addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  chooseStarter(false);
+  document.getElementById('new').focus();
+});
+window.__TAURI__.event.listen('choose-starter', () => chooseStarter(true));
+if (location.hash === '#new-site') chooseStarter(true);
 document.getElementById('open').addEventListener('click', () => invoke('open_dialog'));
 window.__TAURI__.event.listen('recent-changed', showRecent);
+window.__TAURI__.event.listen('opening-changed', showOpening);
+showOpening();
 // the app tells the page while a site is dragged over the window, so it can show where to drop it
 window.__TAURI__.event.listen('drop-hover', (e) => document.body.classList.toggle('dropping', e.payload === true));
 showRecent();

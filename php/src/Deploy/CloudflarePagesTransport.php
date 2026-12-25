@@ -24,6 +24,8 @@ final class CloudflarePagesTransport implements WholeSite
 
     private readonly HostApi $api;
     private string $jwt = '';
+    /** @var array<string, string> _headers and _redirects: name => contents */
+    private array $settings = [];
     /** @var array<string, string> "/path" => hash */
     private array $manifest = [];
     /** @var array<string, string> rel => hash */
@@ -79,6 +81,10 @@ final class CloudflarePagesTransport implements WholeSite
         $first = [];
         foreach ($files as $rel => $_) {
             $file = "$buildDir/$rel";
+            if ($rel === '_headers' || $rel === '_redirects') {
+                $this->settings[$rel] = (string) file_get_contents($file);   // sent with the deployment, not as a page's file
+                continue;
+            }
             if ((int) filesize($file) > self::MAX_FILE) {
                 throw new DeployException("Cloudflare Pages takes files up to 25 MB; $rel is bigger.");
             }
@@ -129,7 +135,7 @@ final class CloudflarePagesTransport implements WholeSite
             $fields['branch'] = $this->branch;
         }
         $fields['commit_message'] = 'Published with Lou Desktop';
-        [$type, $body] = HostApi::multipart($fields);
+        [$type, $body] = HostApi::multipart($fields, $this->settings);
         $this->call('POST', '/accounts/' . rawurlencode(strtolower($this->account)) . "/pages/projects/{$this->project}/deployments", $body, [200, 201], $type);
         $this->planned = false;
     }

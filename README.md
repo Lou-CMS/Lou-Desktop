@@ -3,7 +3,7 @@
 Edit a [Lou](https://github.com/Lou-CMS/Lou) site on your own computer and export it as plain static files for any
 web host. No PHP hosting, no install of PHP: the app ships its own.
 
-**Status: packaging for the first release.** It opens a `.lou` file in its own window with Lou's admin, saves it back, and exports a
+**Status: packaging for the first release.** It opens a site (a `.lou` file or a folder) in its own window with Lou's admin, saves it back, and exports a
 static zip. The working copy runs in Lou core's desktop profile (`'profile' => 'desktop'` in its `.env.php`): builds
 have no PHP, the admin has no login screen and leaves out what needs a server, and the export is Lou's own static
 export. Lou updates come from Lou's signed releases. Secrets go to the OS keychain. Publishing works to a folder, a zip, FTP/FTPS, SFTP, GitHub Pages, GitLab Pages, Netlify and Cloudflare Pages; S3 and code signing come later. The app updates itself from its signed GitHub releases.
@@ -19,6 +19,16 @@ Tauri window (system webview)  ──http──▶  bundled static PHP, php -S 1
 - **`.lou` file** = a zip of `site/` (exactly what server Lou uses) and `.lou/` (the app's state for the site: its id
   for now). `.lou.zip` holds the same and opens the same way; a zip with `site/` one folder down (GitHub's
   "Download ZIP" of a client repository) opens too.
+- **Site folders**, for sites kept as plain files, e.g. in Git (File → Open folder, or drop the folder on the start
+  window). The folder is the one with `site/` in it; `.lou/` is written next to `site/`, nothing else in the folder
+  is touched. The admin works on a working copy here too. Opening brings in what changed in the folder, Save and
+  closing the window write what changed in Lou Desktop, and only files that differ. A file changed in both places
+  takes the version of what you just did (opening: the folder's, saving: Lou Desktop's), and the other one goes to
+  `var/recovered/<time>/` in the working copy, with a message. Commit `.lou/` too: it has the site's id, publish
+  targets and what was last published, but no passwords.
+- **Save as** (Ctrl/Cmd+Shift+S) writes the site to another `.lou` file, **Save as folder** into a folder that has no
+  site yet. The window goes on with the new one, drafts and history included; the old one stays as last saved, and
+  its working copy keeps what wasn't saved.
 - **Other zips are imported, never written to.** Opening a server Lou backup or any other zip with a `site/` in it
   asks where to save a new `.lou` file and opens that. Only `site/` is taken (no database, `.env.php` or history).
   Backups protected with a password get a message saying to make one without.
@@ -43,6 +53,11 @@ Tauri window (system webview)  ──http──▶  bundled static PHP, php -S 1
   it. The newer of the downloaded and the bundled Lou is used, so an app update with a newer Lou takes over by
   itself. Sites opened afterwards get the plugins that came with that Lou and are rebuilt once.
 
+- **Sites from other people**: a site's templates and `site/config.php` are PHP, and opening a site runs them. So
+  Lou Desktop first reads them with the check Lou uses for what assistants write (`php/src/SiteCode.php`). Normal
+  sites pass and open right away; for any other it asks whether you trust the site before anything runs, and again
+  when such a file changes. A saved password belongs to the server it was typed for: when a site's file comes back
+  naming another server, it is not sent there.
 - **Publish to the web** is a screen in the admin's menu: Lou Desktop's own plugin (`php/plugins/publish/`),
   installed into every working copy's `local-plugins/` and kept on. Each site has its own list of places to
   publish to (targets, in `.lou/targets.json`, so they travel with the file; passwords go to the keychain). A
@@ -51,9 +66,11 @@ Tauri window (system webview)  ──http──▶  bundled static PHP, php -S 1
   (`.lou/deploys/<target>.json`). Then it sends only new and changed files, with pages last, and removes only
   files an earlier publish put there. If sending stops halfway, the next publish carries on. Targets:
   - **a folder** or **a zip file** on this computer;
-  - **FTP / FTPS** (PHP's ftp extension; FTPS encrypts but PHP does not check the server's certificate);
+  - **FTP / FTPS** (curl). With FTPS the server's certificate must be valid for its name; if it isn't (common on
+    shared hosts), the person is asked before the password is sent, and again when the certificate changes;
   - **SFTP** with a password or a private key (bundled [phpseclib](php/vendor/README.md)). The first publish
-    remembers the server's host key fingerprint, and a changed one stops later publishes, like ssh does;
+    asks about the server's host key fingerprint before the password is sent, and a changed one stops later
+    publishes, like ssh does;
   - **GitHub Pages** through the REST API (no Git needed): one commit per publish on `gh-pages` (or another
     branch) with only the changed files, plus `.nojekyll` and a `CNAME` for the site address. Needs a
     fine-grained token with Contents read and write. If a publish stops before the commit, the next one sends
@@ -81,6 +98,16 @@ Tauri window (system webview)  ──http──▶  bundled static PHP, php -S 1
   Service), secrets go to an encrypted file in the app's data folder instead (`secrets/<site id>.json`, sealed
   with a key in `secrets/key`). PHP side: `LouDesktop\Secrets::forSite($workDir)`. A copy of a `.lou` file
   keeps the site id, so it shares the secrets.
+- **Assistants (MCP).** `lou-desktop mcp` is a local MCP server over stdio for Claude Desktop and other
+  assistant apps; Help → Connect an AI assistant adds it to Claude Desktop's `claude_desktop_config.json` (a copy
+  of the old file stays next to it as `.json.bak`) or shows the command for other apps. That process opens no
+  window: it runs the bundled PHP with `desktop.php mcp` (`php/src/Mcp/Stdio.php`), which lists Lou's own MCP
+  tools plus `list_open_sites` and `use_site`, and passes each call to a site window's PHP server
+  (`POST /_lou-desktop/mcp`, run by `Mcp/SiteCall.php`). The app keeps the open sites in
+  `<app data>/open-sites.json` (site id, name, port, and a per-launch MCP key for each window's server). That
+  endpoint wants the key in a header and refuses anything with an `Origin` header, so no web page gets in. As
+  on a server, the assistant works in its own draft and its changes wait in Review. It works on the only open
+  site, or the one in front, and stays with it; a closed site is reported, not swapped for another.
 
 ## Install
 
@@ -164,6 +191,7 @@ Debug builds use your system PHP with its `php.ini`; release builds run the bund
 The CI workflow builds the static PHP, runs the tests with it on every platform, and builds the installers
 (Windows NSIS, macOS `.app`/`.dmg` for Apple Silicon and Intel, Linux AppImage and `.deb`). Timings and sizes are
 in each run's summary, and every run's files (named like the release files) are its artifacts.
+Pull requests build Windows only; a release, or starting the workflow by hand, builds them all.
 
 ## Unsigned builds
 

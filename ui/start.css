@@ -22,6 +22,13 @@ h2 { font-size: .8rem; font-weight: 600; letter-spacing: .04em; text-transform: 
 .actions { display: flex; gap: .75rem; flex-wrap: wrap; }
 button { font: inherit; min-height: 2.75rem; padding: .55rem 1.25rem; border-radius: .5rem; border: 1px solid var(--accent); background: var(--accent); color: #fff; cursor: pointer; }
 .actions button:first-child { font-weight: 600; }
+/* New site: the sites to start from */
+.starters { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: .75rem; }
+.starters button { all: unset; box-sizing: border-box; display: flex; flex-direction: column; gap: .15rem; padding: .75rem; border-radius: .6rem; background: var(--card); border: 1px solid var(--line); cursor: pointer; }
+.starters button:hover, .starters button:focus-visible { border-color: var(--link); }
+.starters button:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+.starters svg { width: 100%; margin-bottom: .5rem; border: 1px solid var(--line); border-radius: .4rem; background: var(--bg); fill: currentColor; }
+.starters span { font-size: .85rem; color: var(--muted); }
 .card button { white-space: nowrap; flex: none; }
 button.secondary { background: transparent; color: var(--link); border-color: color-mix(in srgb, var(--link) 55%, transparent); font-weight: 400; }
 button:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
@@ -37,13 +44,18 @@ li .badge { flex: none; width: 2.25rem; height: 2.25rem; border-radius: .5rem; d
 @media (prefers-color-scheme: dark) { li .badge { background: hsl(var(--hue) 25% 28%); color: hsl(var(--hue) 70% 88%); } }
 li .text { flex: 1; min-width: 0; }
 li .name { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-li .path { display: block; font-size: .85rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+li .path { display: block; font-size: .85rem; color: var(--muted); overflow: hidden; white-space: nowrap; } /* start.js shortens it in the middle */
 li .when { flex: none; font-size: .85rem; color: var(--muted); }
 li.missing button { cursor: default; opacity: .7; }
+li.missing button:hover { border-color: var(--line); }
 li.missing .when { color: var(--warn); }
 .hint { color: var(--muted); font-size: .85rem; margin: 0; }
 
-#cards:empty { display: none; }
+#opening:empty, #cards:empty { display: none; }
+#opening { display: flex; align-items: center; gap: .9rem; padding: 1rem 1.25rem; border-radius: .65rem; background: var(--card); border: 1px solid var(--line); }
+#opening p { margin: 0; font-size: .92rem; color: var(--muted); }
+#opening .icon { width: 1.25rem; height: 1.25rem; flex: none; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--link); animation: spin 1s linear infinite; }
+body.opening #new, body.opening #starters button, body.opening #open, body.opening #recent button { pointer-events: none; opacity: .6; }
 #cards { display: flex; flex-direction: column; gap: .75rem; }
 .card { display: flex; flex-direction: column; gap: .6rem; padding: 1rem 1.25rem; border-radius: .65rem; background: var(--news); border: 1px solid var(--news-line); }
 .card.quiet { background: var(--card); border-color: var(--line); }
@@ -64,7 +76,19 @@ footer .icon.checking { border: 2px solid var(--line); border-top-color: var(--l
 footer .icon.ok { background: var(--ok); mask: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 0a8 8 0 1 0 0 16A8 8 0 0 0 8 0zm3.6 5.2-4.4 5-2.8-2.6 1-1.1 1.7 1.6 3.4-3.9z"/></svg>') center / contain no-repeat; }
 footer .icon.warn { background: var(--warn); mask: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 1 15.5 14.5h-15zm-.9 4.5v4h1.8v-4zm0 5.3v1.8h1.8v-1.8z"/></svg>') center / contain no-repeat; border-radius: 0; }
 @keyframes spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { footer .icon.checking { animation: none; } }
+@media (prefers-reduced-motion: reduce) { footer .icon.checking, #opening .icon { animation: none; } }
 
 body.dropping main { outline: 3px dashed var(--link); outline-offset: -.75rem; border-radius: 1rem; }
 body.dropping .hint { color: var(--link); font-weight: 600; }
+
+/* Connect an AI assistant (assistants.html) */
+.plain { margin: 0; font-size: .95rem; }
+.card code { overflow-wrap: anywhere; }
+.card pre.notes { font: .8rem Consolas, "SF Mono", monospace; padding: .55rem .75rem; border-radius: .4rem; background: var(--code); border: 1px solid var(--line); }
+
+/* right click on a recent site */
+.menu { position: fixed; z-index: 10; min-width: 12rem; padding: .3rem; border-radius: .5rem; background: var(--card); border: 1px solid var(--line); box-shadow: 0 .5rem 1.5rem rgb(0 0 0 / .3); display: flex; flex-direction: column; }
+.menu button { all: unset; box-sizing: border-box; padding: .45rem .75rem; border-radius: .35rem; cursor: pointer; font-size: .92rem; }
+.menu button:hover, .menu button:focus-visible { background: var(--accent); color: #fff; }
+.menu button:disabled { opacity: .5; cursor: default; background: none; color: inherit; }
+.menu hr { border: 0; border-top: 1px solid var(--line); margin: .3rem .25rem; }

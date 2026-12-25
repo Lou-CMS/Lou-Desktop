@@ -11,19 +11,17 @@ use phpseclib3\Net\SFTP;
  * SFTP (files over SSH), with the bundled phpseclib. Signs in with a password or a private key (the password is
  * then the key's passphrase, if it has one).
  *
- * The server's identity: the first publish remembers its host key fingerprint (SHA256:…, like ssh shows), and every
- * later one refuses to send if it changed, the way ssh warns about a changed host key.
+ * The server's identity: the first connection asks the person about its host key fingerprint (SHA256:…, like ssh
+ * shows) before the password goes out (UnknownServer), and later ones refuse to send if it changed.
  */
-final class SftpTransport implements Transport
+final class SftpTransport implements Transport, SetsAside, ChecksServer
 {
     private ?SFTP $s = null;
     /** @var array<string, true> */
     private array $made = [];
     private RemotePath $path;
-    /** @var \Closure(string): void */
-    private \Closure $remember;
 
-    /** @param callable(string): void $remember saves the fingerprint seen on the first connection */
+    /** @param string $hostKey the fingerprint the person accepted, '' before the first connection */
     public function __construct(
         private readonly string $host,
         private readonly int $port,
@@ -32,11 +30,9 @@ final class SftpTransport implements Transport
         private readonly string $privateKey,
         string $folder,
         private readonly string $hostKey,
-        callable $remember,
         private readonly int $timeout = 30,
     ) {
         $this->path = new RemotePath($folder);
-        $this->remember = \Closure::fromCallable($remember);
     }
 
     public function open(): void
@@ -51,7 +47,11 @@ final class SftpTransport implements Transport
             throw new DeployException("Cannot reach {$this->host} on port {$this->port}.");
         }
         $seen = self::fingerprint($key);
-        if ($this->hostKey !== '' && !hash_equals($this->hostKey, $seen)) {
+        if ($this->hostKey === '') {
+            $s->disconnect();
+            throw new UnknownServer('host_key', $seen, $this->host, "This is the first connection to {$this->host}. Nothing was sent.");
+        }
+        if (!hash_equals($this->hostKey, $seen)) {
             throw new DeployException("The server's identity has changed since the last publish ($seen, was {$this->hostKey}). "
                 . 'If your host moved the site to a new server, remove this target and add it again. Otherwise someone may be in between: nothing was sent.');
         }
@@ -65,14 +65,17 @@ final class SftpTransport implements Transport
         if (!$ok) {
             throw new DeployException('The server refused the user name, password or key.');
         }
-        if ($this->hostKey === '') {
-            ($this->remember)($seen);
-        }
         $this->s = $s;
         $root = $this->path->root();
         if ($root !== '' && $root !== '.' && !$s->is_dir($root) && !$s->mkdir($root, -1, true)) {
             throw new DeployException("The folder $root does not exist on the server and cannot be made.");
         }
+    }
+
+    public function checkServer(): void
+    {
+        $this->open();
+        $this->close();
     }
 
     public function put(string $rel, string $localFile): void
@@ -101,6 +104,13 @@ final class SftpTransport implements Transport
             }
             unset($this->made[$dir]);
         }
+    }
+
+    public function setAside(string $rel, string $suffix): bool
+    {
+        $s = $this->conn();
+        $file = $this->path->file($rel);
+        return $s->file_exists($file) && !$s->file_exists($file . $suffix) && $s->rename($file, $file . $suffix);
     }
 
     public function close(): void

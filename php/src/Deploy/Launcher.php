@@ -19,7 +19,8 @@ final class Launcher
         if ((new Status($work))->running()) {
             throw new DeployException('This site is being published already.');
         }
-        (new Status($work))->write(['state' => 'running', 'step' => 'start', 'target' => $targetId]);
+        (new Status($work))->forgetCancel();
+        (new Status($work))->write(['state' => 'running', 'step' => 'start', 'target' => $targetId, 'name' => (new Targets($work))->get($targetId)['name'] ?? '']);
         $args = array_merge(
             [PHP_BINARY],
             php_ini_loaded_file() === false ? ['-n'] : [],

@@ -56,16 +56,20 @@ final class HostApi
     }
 
     /**
-     * A multipart/form-data body of plain fields. Returns [content type, body].
+     * A multipart/form-data body of plain fields and files (name => contents). Returns [content type, body].
      * @param array<string, string> $fields
+     * @param array<string, string> $files
      * @return array{0: string, 1: string}
      */
-    public static function multipart(array $fields): array
+    public static function multipart(array $fields, array $files = []): array
     {
         $boundary = '----LouDesktop' . bin2hex(random_bytes(12));
         $body = '';
         foreach ($fields as $name => $value) {
             $body .= "--$boundary\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$value\r\n";
+        }
+        foreach ($files as $name => $contents) {
+            $body .= "--$boundary\r\nContent-Disposition: form-data; name=\"$name\"; filename=\"$name\"\r\nContent-Type: application/octet-stream\r\n\r\n$contents\r\n";
         }
         return ["multipart/form-data; boundary=$boundary", "$body--$boundary--\r\n"];
     }

@@ -10,6 +10,10 @@ use LouDesktop\Secrets;
  * A site's deploy targets: .lou/targets.json in the working copy, so they travel with the .lou file. No secrets in
  * it: passwords and tokens go to the keychain (Secrets) under "target.<id>.<field>".
  *
+ * The .lou file may come back from someone else with another server in it, while the ids that lead to the saved
+ * passwords are the same. So the server a password was typed for is kept with it ("target.<id>.for"), and it is
+ * never sent to another one (moved()).
+ *
  * A target: {id, type, name, settings: {…}}. Each type says which settings it has (TYPES) and which of them are
  * secret.
  */
@@ -22,9 +26,11 @@ final class Targets
     public const TYPES = [
         'folder' => ['label' => 'A folder on this computer', 'settings' => [
             'path' => ['Folder', 'path', true, 'The full path, for example /Users/me/Sites/example or C:\\Sites\\example. Files an earlier publish put there are updated or removed; nothing else in the folder is touched.'],
+            'htaccess' => ['Settings for an Apache web host (.htaccess)', 'bool', false, 'For files that end up on an Apache or LiteSpeed web host. Adds the site\'s own not-found page, real redirects and security headers. A .htaccess file that is there already is kept as .htaccess.before-lou.', false],
         ]],
         'zip' => ['label' => 'A zip file', 'settings' => [
             'path' => ['Zip file', 'path', true, 'The full path of the .zip file to write, for example /Users/me/Desktop/example-site.zip. Each publish writes the whole site again.'],
+            'htaccess' => ['Settings for an Apache web host (.htaccess)', 'bool', false, 'For files that end up on an Apache or LiteSpeed web host. Adds the site\'s own not-found page, real redirects and security headers. A .htaccess file that is there already is kept as .htaccess.before-lou.', false],
         ]],
         'ftp' => ['label' => 'A web host over FTP', 'settings' => [
             'host'     => ['Server', 'text', true, 'From your host, for example ftp.example.com.'],
@@ -33,6 +39,7 @@ final class Targets
             'password' => ['Password', 'secret', true],
             'folder'   => ['Folder on the server', 'text', false, 'Where the site\'s files go, for example /public_html. Empty: the folder you land in after signing in.'],
             'secure'   => ['Encrypted (FTPS)', 'bool', false, 'Recommended. Untick only if your host offers plain FTP alone.', true],
+            'htaccess' => ['Settings for an Apache web host (.htaccess)', 'bool', false, 'Most web hosts use Apache or LiteSpeed. Adds the site\'s own not-found page, real redirects and security headers. A .htaccess file that is there already is kept as .htaccess.before-lou. If the site shows a server error afterwards, untick this and publish again.', true],
         ]],
         'sftp' => ['label' => 'A web host over SFTP (SSH)', 'settings' => [
             'host'        => ['Server', 'text', true, 'For example ssh.example.com.'],
@@ -41,10 +48,12 @@ final class Targets
             'password'    => ['Password', 'secret', false, 'Or the private key\'s passphrase when you give a key.'],
             'private_key' => ['Private key', 'secret', false, 'Paste the whole key (-----BEGIN … KEY----- …) to sign in with a key instead of a password.'],
             'folder'      => ['Folder on the server', 'text', false, 'Where the site\'s files go, for example /var/www/example.com. Empty: your home folder.'],
+            'htaccess' => ['Settings for an Apache web host (.htaccess)', 'bool', false, 'Most web hosts use Apache or LiteSpeed. Adds the site\'s own not-found page, real redirects and security headers. A .htaccess file that is there already is kept as .htaccess.before-lou. If the site shows a server error afterwards, untick this and publish again.', true],
         ]],
         'github' => ['label' => 'GitHub Pages', 'settings' => [
-            'repo'   => ['Repository', 'text', true, 'owner/name, for example acme/example-site. In the repository\'s Settings → Pages, choose "Deploy from a branch" and the branch below.'],
+            'repo'   => ['Repository', 'text', true, 'owner/name, for example acme/example-site. It may be new and empty. After the first publish, choose "Deploy from a branch" and the branch below in the repository\'s Settings → Pages. The site is then at owner.github.io/name/.'],
             'branch' => ['Branch', 'text', false, 'Leave empty for gh-pages. Each publish is one commit on it.'],
+            'domain' => ['Domain', 'text', false, 'Leave empty for the address at github.io. Only for a domain of your own that points to GitHub Pages, for example www.example.com.'],
             'token'  => ['Access token', 'secret', true, 'A fine-grained personal access token for this repository only, with Contents: read and write (github.com → Settings → Developer settings).'],
         ]],
         'gitlab' => ['label' => 'GitLab Pages', 'settings' => [
@@ -66,7 +75,7 @@ final class Targets
     ];
 
     /** Settings a target keeps that aren't in its form, and the fields that make them out of date when changed. */
-    private const KEPT = ['host_key' => ['host', 'port']];
+    private const KEPT = ['host_key' => ['host', 'port'], 'cert_key' => ['host', 'port']];
 
     public function __construct(private readonly string $work)
     {
@@ -109,13 +118,15 @@ final class Targets
         }
         $id ??= bin2hex(random_bytes(6));
         $settings = [];
+        $typed = [];
+        $needed = [];
         foreach (self::TYPES[$type]['settings'] as $field => [$label, $kind, $required]) {
             $value = trim((string) ($input[$field] ?? ''));
             if ($kind === 'secret') {
                 if ($value !== '') {
-                    $secrets->set("target.$id.$field", $value);
-                } elseif ($required && $secrets->get("target.$id.$field") === null) {
-                    throw new DeployException("$label is needed.");
+                    $typed[$field] = $value;
+                } elseif ($required) {
+                    $needed[$field] = $label;
                 }
                 continue;
             }
@@ -126,11 +137,21 @@ final class Targets
             if ($required && $value === '') {
                 throw new DeployException("$label is needed.");
             }
+            if ($field === 'domain') {   // an address pasted from the browser is fine too
+                $value = strtolower((string) preg_replace('#^https?://|/+$#i', '', $value));
+            }
             $settings[$field] = $value;
         }
-        if ($type === 'sftp' && trim((string) ($input['password'] ?? '')) === '' && trim((string) ($input['private_key'] ?? '')) === ''
-            && $secrets->get("target.$id.password") === null && $secrets->get("target.$id.private_key") === null) {
-            throw new DeployException('Give a password or a private key.');
+        // secrets saved for another server don't count: they were typed for that one
+        $target = ['id' => $id, 'type' => $type, 'settings' => $settings];
+        $moved = self::moved($target, $secrets);
+        foreach ($needed as $field => $label) {
+            if (self::secret($target, $field, $secrets) === null) {
+                throw new DeployException($moved ? "The server is another one now, so type this again: $label." : "$label is needed.");
+            }
+        }
+        if ($type === 'sftp' && $typed === [] && self::secret($target, 'password', $secrets) === null && self::secret($target, 'private_key', $secrets) === null) {
+            throw new DeployException($moved ? 'The server is another one now, so give the password or the private key again.' : 'Give a password or a private key.');
         }
         // what the app learned on its own (SFTP: the server's host key) stays unless the server changed
         foreach (self::KEPT as $key => $dependsOn) {
@@ -144,10 +165,77 @@ final class Targets
         if ($problem !== null) {
             throw new DeployException($problem);
         }
+        if ($typed !== []) {
+            if ($moved) {
+                self::forget($id, $type, $secrets);
+            }
+            foreach ($typed as $field => $value) {
+                $secrets->set("target.$id.$field", $value);
+            }
+            if (self::server($target) !== null) {
+                $secrets->set("target.$id.for", self::server($target));
+            }
+        }
+        // another server, folder or project holds nothing of this site yet: what was sent to the old one doesn't count
+        $place = static fn (array $s): array => array_diff_key($s, self::KEPT, ['secure' => true, 'htaccess' => true, 'domain' => true]);
+        if (isset($all[$id]) && $place($all[$id]['settings']) != $place($settings)) {
+            @unlink($this->manifestFile($id));
+        }
         $name = trim($name) !== '' ? trim($name) : self::TYPES[$type]['label'];
         $all[$id] = ['id' => $id, 'type' => $type, 'name' => mb_substr($name, 0, 80), 'settings' => $settings];
         $this->write($all);
         return $id;
+    }
+
+    /**
+     * The server a target's password or token goes to, null where the kind of target says it (GitHub, Netlify, …).
+     * @param array<string, mixed> $target
+     */
+    private static function server(array $target): ?string
+    {
+        $s = $target['settings'];
+        $str = static fn (string $k, string $default): string => is_scalar($s[$k] ?? null) && (string) $s[$k] !== '' ? strtolower((string) $s[$k]) : $default;
+        return match ($target['type']) {
+            // without encryption is another place too: the password would travel readable
+            'ftp'    => (($s['secure'] ?? true) ? 'ftps://' : 'ftp://') . $str('host', '') . ':' . (int) $str('port', '21'),
+            'sftp'   => 'sftp://' . $str('host', '') . ':' . (int) $str('port', '22'),
+            'gitlab' => rtrim($str('url', GitLabPagesTransport::DEFAULT_URL), '/'),
+            default  => null,
+        };
+    }
+
+    /**
+     * True when the secrets saved for this target were typed for another server than the one it names now.
+     * @param array<string, mixed> $target
+     */
+    public static function moved(array $target, Secrets $secrets): bool
+    {
+        $server = self::server($target);
+        if ($server === null || $secrets->get("target.{$target['id']}.for") === $server) {
+            return false;
+        }
+        foreach (self::TYPES[$target['type']]['settings'] as $field => [, $kind]) {
+            if ($kind === 'secret' && $secrets->get("target.{$target['id']}.$field") !== null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** A target's saved secret; null when there is none, or it was typed for another server. @param array<string, mixed> $target */
+    public static function secret(array $target, string $field, Secrets $secrets): ?string
+    {
+        return self::moved($target, $secrets) ? null : $secrets->get("target.{$target['id']}.$field");
+    }
+
+    private static function forget(string $id, string $type, Secrets $secrets): void
+    {
+        foreach (self::TYPES[$type]['settings'] as $field => [, $kind]) {
+            if ($kind === 'secret') {
+                $secrets->delete("target.$id.$field");
+            }
+        }
+        $secrets->delete("target.$id.for");
     }
 
     /** Set one setting the app learned (not from the form), e.g. an SFTP host key. */
@@ -167,11 +255,7 @@ final class Targets
         if ($t === null) {
             return;
         }
-        foreach (self::TYPES[$t['type']]['settings'] as $field => [, $kind]) {
-            if ($kind === 'secret') {
-                $secrets->delete("target.$id.$field");
-            }
-        }
+        self::forget($id, $t['type'], $secrets);
         unset($all[$id]);
         $this->write($all);
         @unlink($this->manifestFile($id));
@@ -183,6 +267,18 @@ final class Targets
         $file = $this->manifestFile($id);
         $m = is_file($file) ? json_decode((string) file_get_contents($file), true) : null;
         return is_array($m) && is_array($m['files'] ?? null) ? $m : null;
+    }
+
+    /**
+     * Forget what the files at the target hold, but not which files they are: the next deploy sends every file again
+     * and still removes the ones the site no longer has. For when someone changed files on the server.
+     */
+    public function resend(string $id): void
+    {
+        $m = $this->manifest($id);
+        if ($m !== null) {
+            $this->saveManifest($id, array_map(static fn (): string => '', $m['files']), false);
+        }
     }
 
     /** @param array<string, string> $files */
@@ -206,6 +302,38 @@ final class Targets
             'cloudflare' => $str('project') . '.pages.dev' . ($str('branch') !== '' ? ' (' . $str('branch') . ')' : ''),
             default => '',
         };
+    }
+
+    /** The web address of the site at a target, where the target alone says it (GitHub Pages, Netlify, Cloudflare Pages). @param array<string, mixed> $target */
+    public static function address(array $target, \Lou\App $app): ?string
+    {
+        return match ($target['type'] ?? '') {
+            'github' => SubFolder::address($target, $app),
+            'netlify' => 'https://' . self::where($target) . '/',
+            'cloudflare' => ($target['settings']['branch'] ?? '') === '' ? 'https://' . self::where($target) . '/' : null,
+            default => null,
+        };
+    }
+
+    /**
+     * Where the published site is, when Settings doesn't say (no site address there, or one at github.io, which can't
+     * name the repository's folder): the address of the target published to last. Null: go by Settings.
+     */
+    public function publishedAt(\Lou\App $app): ?string
+    {
+        $host = strtolower((string) parse_url((string) $app->config['base_url'], PHP_URL_HOST));
+        if ($app->baseUrlConfigured() && !str_ends_with($host, '.github.io')) {
+            return null;
+        }
+        [$last, $address] = ['', null];
+        foreach ($this->all() as $id => $t) {
+            $at = (string) ($this->manifest($id)['at'] ?? '');
+            $url = $at > $last ? self::address($t, $app) : null;
+            if ($url !== null) {
+                [$last, $address] = [$at, $url];
+            }
+        }
+        return $address;
     }
 
     public static function validId(mixed $id): bool

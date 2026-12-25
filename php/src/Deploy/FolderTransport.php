@@ -8,7 +8,7 @@ namespace LouDesktop\Deploy;
  * A folder on this computer (a synced Dropbox/OneDrive folder, a USB stick, a local web server's folder). Only files
  * an earlier deploy put there are ever removed: anything else in the folder is left alone.
  */
-final class FolderTransport implements Transport
+final class FolderTransport implements Transport, SetsAside
 {
     public function __construct(private readonly string $dir)
     {
@@ -71,6 +71,12 @@ final class FolderTransport implements Transport
                 break;
             }
         }
+    }
+
+    public function setAside(string $rel, string $suffix): bool
+    {
+        $file = $this->path($rel);
+        return is_file($file) && !file_exists($file . $suffix) && @rename($file, $file . $suffix);
     }
 
     public function close(): void
