@@ -13,7 +13,7 @@ use Lou\Problems\ProblemLog;
 /**
  * One assistant tool call, run by a site window's local server (router.php, Gate::MCP_PATH).
  *
- * Lou's own MCP tools do the work, as on a server: every change goes to the assistant's draft, then to Review, and
+ * Lou's own MCP tools do the work, as on a server: every change goes to the assistant's draft, then to the Publish page, and
  * the person publishes it. The request is {"tool": "...", "arguments": {...}, "client": "<assistant's name>"}; the
  * answer {"ok": true, "result": ...} or {"ok": false, "error": "..."}, which Stdio turns into an MCP result.
  */
@@ -43,7 +43,7 @@ final class SiteCall
         }
     }
 
-    /** The assistant's name as Lou shows it (Review, history): what the client calls itself, tidied up. */
+    /** The assistant's name as Lou shows it (Publish, history): what the client calls itself, tidied up. */
     public static function who(mixed $client): string
     {
         $name = trim((string) preg_replace('/[^A-Za-z0-9 ._-]+/', '', is_string($client) ? $client : ''));

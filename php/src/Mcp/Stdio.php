@@ -14,7 +14,7 @@ use LouDesktop\Gate;
  * one JSON-RPC message per line, the way Claude Desktop and other assistant apps start local servers.
  *
  * It lists Lou's own MCP tools (Lou\Bridge\Tools) and passes each call to the site open in Lou Desktop, whose local
- * server runs it (SiteCall): the assistant works on what the person sees, and its changes wait in Review there.
+ * server runs it (SiteCall): the assistant works on what the person sees, and its changes wait on the Publish page there.
  * Nothing listens on the network for this: the assistant app starts this process, and it reaches a site window's
  * server with that window's MCP key (OpenSites, Gate::mcpAllowed).
  *
@@ -83,7 +83,7 @@ final class Stdio
             'serverInfo' => ['name' => 'lou-desktop', 'title' => 'Lou Desktop', 'version' => App::VERSION],
             'instructions' => 'Lou Desktop: edit the Lou sites the person has open in the Lou Desktop app on this computer. '
                 . 'You work on the open site (list_open_sites shows them, use_site picks one when several are open). Call describe_site first. '
-                . 'All changes are staged: the person reviews them in Lou Desktop (Review) and publishes the site from there.',
+                . 'All changes are staged: the person reviews them in Lou Desktop, on the Publish page, and publishes the site from there.',
         ]);
     }
 

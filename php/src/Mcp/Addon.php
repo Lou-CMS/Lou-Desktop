@@ -20,7 +20,7 @@ final class Addon
             'name' => 'lou-desktop',
             'display_name' => 'Lou Desktop',
             'version' => $version,
-            'description' => 'Work on the website you have open in Lou Desktop. Changes wait in Review until you publish them.',
+            'description' => 'Work on the website you have open in Lou Desktop. Changes wait on the Publish page until you publish them.',
             'author' => ['name' => 'Bence Fodor', 'url' => 'https://lou.fodi.be'],
             'homepage' => 'https://lou.fodi.be',
             'license' => 'MIT',

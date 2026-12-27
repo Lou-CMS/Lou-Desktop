@@ -18,7 +18,7 @@ declare(strict_types=1);
  *   php desktop.php export <working copy> <out.zip>   build and write a static zip
  *   php desktop.php new <site.lou>                    a new site from Lou's starter
  *   php desktop.php info <working copy>               name and admin path
- *   php desktop.php deploy <working copy> <target id> publish to a target (the Publish screen starts it)
+ *   php desktop.php deploy <working copy> <target id>… publish to targets, one after another (the Publish page starts it)
  *   php desktop.php core                              the Lou in use (bundled or updated) and its version
  *   php desktop.php core-check                        is there a newer Lou of the same line (GitHub)?
  *   php desktop.php core-update                       download, verify and switch to it (see CoreUpdates)
@@ -143,7 +143,9 @@ try {
             out(['ok' => true, 'file' => $arg(1)]);
         case 'deploy':
             $copy = new WorkingCopy($arg(1));
-            out(['ok' => true] + (new Deployer($copy, Secrets::forSite($copy->dir)))->run($arg(2)));
+            $deployer = new Deployer($copy, Secrets::forSite($copy->dir));
+            $ids = array_slice($args, 2);
+            out(['ok' => true] + (count($ids) > 1 ? ['places' => $deployer->runAll(array_values($ids))] : $deployer->run($arg(2))));
         case 'info':
             $c = new WorkingCopy($arg(1));
             out(['ok' => true, 'name' => $c->name(), 'admin' => $c->app()->adminPath()]);

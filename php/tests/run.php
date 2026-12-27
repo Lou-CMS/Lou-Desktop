@@ -441,6 +441,34 @@ try {
     $held->lock();
     throws(static fn () => $deployer->run($fid), 'deploy: one publish at a time');
     $held->unlock();
+    // the copy on this computer is the site already: its files go out without a second build, and stay as they are
+    (new \Lou\Build\Builder($copy->app()))->build();
+    $public = $copy->app()->outputDir();
+    $before = array_combine($all = Files::listFiles($public), array_map(static fn (string $f): string => (string) hash_file('sha256', "$public/$f"), $all));
+    $aid = $targets->save(null, 'folder', 'Apache', ['path' => "$tmp/apache", 'htaccess' => '1'], $sec);
+    $live = $deployer->run($aid);
+    check($live['sent'] === $live['files'] && is_file("$tmp/apache/.htaccess") && !str_contains((string) file_get_contents("$tmp/apache/.htaccess"), 'No PHP anywhere'), 'deploy: from the live build, with the host\'s own .htaccess');
+    $after = array_combine($all = Files::listFiles($public), array_map(static fn (string $f): string => (string) hash_file('sha256', "$public/$f"), $all));
+    check($before === $after, 'deploy: the live build is not touched');
+    $stamp = json_decode((string) file_get_contents("$work/var/live.json"), true);
+    file_put_contents("$work/var/live.json", json_encode(['at' => '2020-01-01T00:00:00+00:00'] + $stamp));
+    $built = $deployer->run($aid);
+    check($built['sent'] === 0 && $built['removed'] === 0 && $built['files'] === $live['files'], 'deploy: a build of its own gives the same files ' . json_encode($built));
+    // several places: one that fails doesn't stop the others, and the status names it
+    $bad = $targets->save(null, 'folder', 'Broken', ['path' => "$tmp/broken"], $sec);
+    $some = new Deployer($copy, $sec, static fn (array $t, Secrets $s): Transport => $t['name'] === 'Broken' ? throw new DeployException('No such disk.') : new FolderTransport((string) $t['settings']['path']));
+    unlink("$tmp/apache/index.html");
+    $targets->resend($aid);
+    $ends = $some->runAll([$bad, $aid]);
+    $st = $deployer->status()->read();
+    check(array_column($ends, 'state') === ['failed', 'done'] && is_file("$tmp/apache/index.html"), 'deploy: the second place gets the site though the first failed');
+    check(($st['state'] ?? '') === 'failed' && ($st['name'] ?? '') === 'Broken' && array_column($st['places'], 'name') === ['Broken', 'Apache'], 'deploy: the status is about the one that needs a look');
+    $targets->tick([$aid]);
+    $targets->save($bad, 'folder', 'Broken', ['path' => "$tmp/broken"], $sec);
+    check($targets->get($bad)['off'] && !$targets->get($aid)['off'], 'deploy: a place stays unticked, also after a change');
+    $targets->tick(array_keys($targets->all()));
+    $targets->delete($bad, $sec);
+    $targets->delete($aid, $sec);
     foreach (['a/b.html', 'index.html'] as $p) {
         check(Deployer::safeRel($p), "deploy: safe path $p");
     }
@@ -1486,9 +1514,10 @@ try {
     check($noCsrf['status'] >= 400, 'server: Lou\'s CSRF check still applies');
 
     // the Publish screen (Lou Desktop's local plugin) and a publish started from it
-    check(str_contains($dash['body'], 'r=publish'), 'publish: in the admin menu');
-    $pub = $http('GET', "$admin?r=publish", $cookie());
-    check($pub['status'] === 200 && str_contains($pub['body'], 'Publish to the web'), 'publish: the screen opens (got ' . $pub['status'] . ': '
+    check(str_contains($dash['body'], '<span>Publish</span>') && !str_contains($dash['body'], 'Publish to the web') && !str_contains($dash['body'], '<span>Review</span>'), 'publish: one item in the admin menu');
+    check(str_ends_with($http('GET', "$admin?r=publish", $cookie())['headers']['location'] ?? '', '?r=review'), 'publish: its old address leads to it');
+    $pub = $http('GET', "$admin?r=review", $cookie());
+    check($pub['status'] === 200 && str_contains($pub['body'], 'Put it online') && str_contains($pub['body'], 'Add a place to publish to'), 'publish: the screen opens (got ' . $pub['status'] . ': '
         . substr(trim((string) preg_replace('/\s+/', ' ', strip_tags((string) preg_replace('#<(script|style|nav)\b.*?</\1>#s', '', $pub['body'])))), 0, 400) . ')');
     if ($pub['status'] !== 200) {
         // the problem log holds the exception behind a 500
@@ -1525,17 +1554,63 @@ try {
     $progress = $http('GET', "$admin?r=publish-status", $cookie());
     check($progress['status'] === 200 && str_contains($progress['body'], 'Published to Web'), 'publish: the status page says how it went');
     unlink("$webOut/index.html");
-    check(str_contains($http('GET', "$admin?r=publish", $cookie())['body'], 'Publish everything'), 'publish: the button is there after the first publish');
-    $body = $http('GET', "$admin?r=publish", $cookie())['body'];
-    check(str_contains($body, 'Up to date') && str_contains($body, 'Publish changes (0)</button>'), 'publish: nothing to send right after a publish');
-    (new \LouDesktop\Deploy\Targets($work))->saveManifest($tid, array_slice((new \LouDesktop\Deploy\Targets($work))->manifest($tid)['files'], 1), true);
-    $body = $http('GET', "$admin?r=publish", $cookie())['body'];
-    check(str_contains($body, '1 change<') && str_contains($body, 'Publish changes (1)'), 'publish: the button says how many files changed');
+    $page = static fn (): string => $http('GET', "$admin?r=review", $cookie())['body'];
+    $body = $page();
+    check(str_contains($body, 'Publish everything') && str_contains($body, 'Up to date') && preg_match('/ disabled>Nothing to publish<\/button>/', $body) === 1, 'publish: nothing to send right after a publish');
+    $deployTargets = new \LouDesktop\Deploy\Targets($work);
+    $deployTargets->saveManifest($tid, array_slice($deployTargets->manifest($tid)['files'], 1), true);
+    $body = $page();
+    check(str_contains($body, '1 file behind<') && preg_match('/data-changes="0"[^>]*>Publish<\/button>/', $body) === 1 && !str_contains($body, 'data-nothing="Nothing to publish" disabled'), 'publish: a place that is behind can be sent what it misses');
     $http('POST', "$admin?r=publish-target", $cookie() + $origin, "_csrf=$csrfTok&type=github&name=Pages&s_repo=acme%2Fsite&s_token=t");
-    $body = $http('GET', "$admin?r=publish", $cookie())['body'];
-    check(str_contains($body, 'Site address there:') && preg_match('#<a href="(https://[^"]+/)" target="_blank" rel="noopener">[^<]+</a></p>#', $body) === 1, 'publish: a GitHub Pages card says which address the site has');
+    $body = $page();
+    check(preg_match('#<p><a href="(https://[^"]+/)" target="_blank" rel="noopener">[^<]+</a></p>#', $body) === 1, 'publish: a GitHub Pages place says which address the site has');
+    $gh = array_values(array_filter($deployTargets->all(), static fn (array $t): bool => $t['name'] === 'Pages'))[0]['id'];
+    $deployTargets->delete($gh, Secrets::forSite($work));
+
+    // one button: the change goes live here first, then to every ticked place, and to no other
+    $save2 = static fn (string $name) => $http('POST', "$admin?r=publish-target", $cookie() + $origin, "_csrf=$csrfTok&type=folder&name=$name&s_path=" . rawurlencode("$tmp/published-$name"));
+    $save2('Second');
+    $save2('Unticked');
+    $ids = array_column($deployTargets->all(), 'id', 'name');
+    $http('POST', "$admin?r=custom-css", $cookie() + $origin, "_csrf=$csrfTok&css=" . rawurlencode("body { color: #333; }\n"));
+    $body = $page();
+    check(str_contains($body, '>Publish 1 change</button>') && str_contains($body, 'Preview the whole site') && substr_count($body, 'name="places[]"') === count($ids), 'publish: the changes and the places on one page');
+    preg_match('/name="draft_rev" value="([^"]+)"/', $body, $dr);
+    $wait = static function () use ($work): array {
+        for ($i = 0, $s = []; $i < 300; $i++) {
+            usleep(100_000);
+            $s = (new \LouDesktop\Deploy\Status($work))->read() ?? [];
+            if (!in_array($s['state'] ?? '', ['', 'running'], true)) {
+                break;
+            }
+        }
+        return $s;
+    };
+    $go = $http('POST', "$admin?r=publish", $cookie() + $origin, "_csrf=$csrfTok&draft=1&draft_rev={$dr[1]}&places[]={$ids['Web']}&places[]={$ids['Second']}");
+    while (preg_match('/r=job&job=([0-9a-f-]+)/', html_entity_decode($go['body'] . ($go['headers']['location'] ?? '')), $job) === 1) {   // a slow machine: the build goes on step by step
+        $http('POST', "$admin?r=job-step", $cookie() + $origin, "_csrf=$csrfTok&job=$job[1]");
+        $go = $http('GET', "$admin?r=job&job=$job[1]", $cookie());
+    }
+    check(str_ends_with($go['headers']['location'] ?? '', '?r=publish-status'), 'publish: the button leads to the progress ' . $go['status']);
+    $s = $wait();
+    check(($s['state'] ?? '') === 'done' && array_column($s['places'] ?? [], 'name') === ['Web', 'Second'], 'publish: both ticked places got it ' . json_encode($s));
+    check(is_file("$webOut/custom.css") && is_file("$tmp/published-Second/custom.css") && is_file("$tmp/published-Second/index.html") && is_file("$work/site/custom.css"), 'publish: with the change, here too');
+    check(!is_dir("$tmp/published-Unticked"), 'publish: a place without a tick gets nothing');
+    $body = $http('GET', "$admin?r=publish-status", $cookie())['body'];
+    check(str_contains($body, 'Published to Web.') && str_contains($body, 'Published to Second.'), 'publish: the result names each place');
+    $body = $page();
+    check(str_contains($body, 'No new changes') && !preg_match('/value="' . $ids['Unticked'] . '"[^>]* checked/', $body) && preg_match('/value="' . $ids['Second'] . '"[^>]* checked/', $body) === 1, 'publish: the ticks are remembered');
+    check(str_contains($body, ' disabled>Nothing to publish</button>'), 'publish: an unticked place alone is no reason to publish');
+    // no changes, a place that is behind: only that place is sent
+    $build = file_get_contents("$work/var/live.json");
+    $go = $http('POST', "$admin?r=publish", $cookie() + $origin, "_csrf=$csrfTok&places[]={$ids['Web']}&places[]={$ids['Unticked']}");
+    $s = $wait();
+    check(str_ends_with($go['headers']['location'] ?? '', '?r=publish-status') && ($s['name'] ?? '') === 'Unticked' && is_file("$tmp/published-Unticked/custom.css"), 'publish: a ticked place that is behind catches up, the others are left alone');
+    check(file_get_contents("$work/var/live.json") === $build, 'publish: without building the site again');
+    $go = $http('POST', "$admin?r=publish", $cookie() + $origin, "_csrf=$csrfTok");
+    check(str_ends_with($go['headers']['location'] ?? '', '?r=review') && str_contains($page(), 'No place was ticked'), 'publish: nothing ticked, nothing sent');
     $css = $http('GET', '/_lou-desktop/publish.css', $cookie());
-    check($css['status'] === 200 && str_contains($css['body'], '.pub-card'), 'publish: its stylesheet is served');
+    check($css['status'] === 200 && str_contains($css['body'], '.pub-place'), 'publish: its stylesheet is served');
     $js = $http('GET', '/_lou-desktop/publish.js', $cookie());
     check($js['status'] === 200 && str_starts_with($js['headers']['content-type'] ?? '', 'text/javascript') && str_contains($js['body'], 'publish-status'), 'publish: its script is served');
     $http('POST', "$admin?r=publish-run", $cookie() + $origin, "_csrf=$csrfTok&id=$tid&all=1");
@@ -1550,7 +1625,8 @@ try {
         usleep(10_000);
     }
     check($locked, 'publish: the next one can start as soon as one is done');
-    foreach ([[['step' => 'start'], '0%', 'Building the site'], [['step' => 'build', 'done' => 5, 'total' => 10], '25%', '5 of 10 pages'], [['step' => 'send', 'done' => 5, 'total' => 10, 'name' => 'Web'], '75%', 'Sending to Web: 5 of 10']] as [$s, $pc, $label]) {
+    foreach ([[['step' => 'start'], '0%', 'Building the site'], [['step' => 'build', 'done' => 5, 'total' => 10], '25%', '5 of 10 pages'], [['step' => 'send', 'done' => 5, 'total' => 10, 'name' => 'Web'], '75%', 'Sending to Web: 5 of 10'],
+        [['step' => 'send', 'built' => true, 'part' => 1, 'parts' => 2, 'done' => 5, 'total' => 10, 'name' => 'Web'], '75%', 'Sending to Web: 5 of 10']] as [$s, $pc, $label]) {
         $st->write(['state' => 'running'] + $s);
         $body = $http('GET', "$admin?r=publish-status", $cookie())['body'];
         check(str_contains($body, ">$pc</span>") && str_contains($body, $label) && str_contains($body, 'r=publish-cancel'), "publish: the bar at $pc, with Cancel");

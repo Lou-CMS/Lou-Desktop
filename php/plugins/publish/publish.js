@@ -33,3 +33,23 @@
   }
   setTimeout(look, 500);
 })();
+
+/* The Publish page (views/places.php): the button and the line under it follow the ticks. */
+(function () {
+  'use strict';
+  var go = document.querySelector('.pub-go');
+  var ticks = Array.from(document.querySelectorAll('.pub-place > input'));
+  if (!go || !ticks.length) return;
+
+  function follow() {
+    var on = ticks.filter(function (t) { return t.checked; });
+    // without changes there is only something to do for a ticked place that is behind
+    var something = go.dataset.changes !== '0' || on.some(function (t) { return 'behind' in t.dataset; });
+    go.disabled = 'off' in go.dataset || !something;
+    go.textContent = something ? go.dataset.label : go.dataset.nothing;
+    document.querySelector('.pub-ticked').hidden = !on.length;
+    document.querySelector('.pub-unticked').hidden = !!on.length;
+  }
+  ticks.forEach(function (t) { t.addEventListener('change', follow); });
+  follow();   // the browser may bring back ticks of its own (Back)
+})();

@@ -14,7 +14,7 @@ use LouDesktop\Secrets;
  * passwords are the same. So the server a password was typed for is kept with it ("target.<id>.for"), and it is
  * never sent to another one (moved()).
  *
- * A target: {id, type, name, settings: {…}}. Each type says which settings it has (TYPES) and which of them are
+ * A target: {id, type, name, off, settings: {…}}; off: not ticked on the Publish page. Each type says which settings it has (TYPES) and which of them are
  * secret.
  */
 final class Targets
@@ -81,7 +81,7 @@ final class Targets
     {
     }
 
-    /** @return array<string, array{id: string, type: string, name: string, settings: array<string, mixed>}> by id */
+    /** @return array<string, array{id: string, type: string, name: string, off: bool, settings: array<string, mixed>}> by id */
     public function all(): array
     {
         $file = $this->file();
@@ -89,14 +89,14 @@ final class Targets
         $out = [];
         foreach (is_array($data['targets'] ?? null) ? $data['targets'] : [] as $t) {
             if (is_array($t) && self::validId($t['id'] ?? null) && isset(self::TYPES[$t['type'] ?? ''])) {
-                $out[$t['id']] = ['id' => $t['id'], 'type' => $t['type'], 'name' => (string) ($t['name'] ?? ''),
+                $out[$t['id']] = ['id' => $t['id'], 'type' => $t['type'], 'name' => (string) ($t['name'] ?? ''), 'off' => ($t['off'] ?? false) === true,
                     'settings' => is_array($t['settings'] ?? null) ? $t['settings'] : []];
             }
         }
         return $out;
     }
 
-    /** @return array{id: string, type: string, name: string, settings: array<string, mixed>}|null */
+    /** @return array{id: string, type: string, name: string, off: bool, settings: array<string, mixed>}|null */
     public function get(string $id): ?array
     {
         return $this->all()[$id] ?? null;
@@ -182,7 +182,7 @@ final class Targets
             @unlink($this->manifestFile($id));
         }
         $name = trim($name) !== '' ? trim($name) : self::TYPES[$type]['label'];
-        $all[$id] = ['id' => $id, 'type' => $type, 'name' => mb_substr($name, 0, 80), 'settings' => $settings];
+        $all[$id] = ['id' => $id, 'type' => $type, 'name' => mb_substr($name, 0, 80), 'off' => $all[$id]['off'] ?? false, 'settings' => $settings];
         $this->write($all);
         return $id;
     }
@@ -245,6 +245,19 @@ final class Targets
         if (isset($all[$id]) && isset(self::KEPT[$key])) {
             $all[$id]['settings'][$key] = $value;
             $this->write($all);
+        }
+    }
+
+    /** The places ticked on the Publish page, kept for the next time: one someone unticked must not get the site by surprise. @param list<string> $ids */
+    public function tick(array $ids): void
+    {
+        $all = $this->all();
+        $new = $all;
+        foreach (array_keys($new) as $id) {
+            $new[$id]['off'] = !in_array($id, $ids, true);
+        }
+        if ($new !== $all) {
+            $this->write($new);
         }
     }
 
