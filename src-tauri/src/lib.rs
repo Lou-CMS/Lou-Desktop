@@ -84,6 +84,19 @@ const PICK_JS: &str = r#"addEventListener('DOMContentLoaded', function () {
   });
 });"#;
 
+/// Forms that answer in a new window: the page sends them and goes to /_lou-desktop-open/<path>, which the navigation
+/// handler stops and opens in the person's browser.
+const OPEN_PATH: &str = "/_lou-desktop-open/";
+const NEW_WINDOW_FORM_JS: &str = include_str!("new-window-form.js");
+
+/// The address on the same local server that an OPEN_PATH request is for.
+fn open_request(u: &tauri::Url) -> Option<tauri::Url> {
+    let path = u.path().strip_prefix(OPEN_PATH)?;
+    let mut to = u.clone();
+    to.set_path(&format!("/{path}"));
+    Some(to)
+}
+
 /// A Browse… request: the dialog's kind and the id of the field to fill (letters, digits, - and _ only).
 fn pick_request(u: &tauri::Url) -> Option<(&str, &str)> {
     let (kind, field) = u.path().strip_prefix(PICK_PATH)?.split_once('/')?;
@@ -344,7 +357,7 @@ fn open_window(app: &AppHandle, file: &Path) -> Result<(), String> {
     let url = format!("http://127.0.0.1:{port}{admin}?lou-desktop-key={key}");
     let origin = format!("http://127.0.0.1:{port}");
     let (nav_app, nav_origin, new_app, new_origin) = (app.clone(), origin.clone(), app.clone(), origin.clone());
-    let new_view_key = view_key.clone();
+    let (nav_view_key, new_view_key) = (view_key.clone(), view_key.clone());
     let (new_admin, new_label) = (admin.clone(), label.clone());
     let window = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url.parse().map_err(|e| format!("{e}"))?))
         .title(site_title(app, &name))
@@ -354,6 +367,10 @@ fn open_window(app: &AppHandle, file: &Path) -> Result<(), String> {
         // the window stays on its own local server; links to anywhere else open in the person's browser
         .on_navigation(move |u| {
             if same_origin(u, &nav_origin) {
+                if let Some(to) = open_request(u) {
+                    open_outside(&nav_app, &with_view_key(to, &nav_view_key));
+                    return false;
+                }
                 return true;
             }
             open_outside(&nav_app, u);
@@ -382,7 +399,8 @@ fn open_window(app: &AppHandle, file: &Path) -> Result<(), String> {
         .inner_size(1280.0, 860.0)
         .min_inner_size(720.0, 480.0)
         .initialization_script(CONFIRM_JS)
-        .initialization_script(PICK_JS);
+        .initialization_script(PICK_JS)
+        .initialization_script(NEW_WINDOW_FORM_JS);
     #[cfg(windows)]
     let window = window.initialization_script(SHORTCUTS_JS);
     let window = window.build();
@@ -1395,6 +1413,14 @@ mod tests {
         let args = ["lou-desktop", ".", "--flag", "a.lou"].map(String::from);
         assert_eq!(files_in(&args, &dir), vec![dir.clone(), dir.join("a.lou")]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn forms_for_a_new_window_open_on_the_same_server() {
+        let to = |u: &str| open_request(&u.parse().unwrap()).map(|u| u.to_string());
+        assert_eq!(to("http://127.0.0.1:9/_lou-desktop-open/_lou/p/abc/about/?a=1").as_deref(), Some("http://127.0.0.1:9/_lou/p/abc/about/?a=1"));
+        assert_eq!(to("http://127.0.0.1:9/_lou-desktop-open//example.com/").as_deref(), Some("http://127.0.0.1:9//example.com/"), "never another host");
+        assert_eq!(to("http://127.0.0.1:9/_lou/admin.php"), None);
     }
 
     #[test]
