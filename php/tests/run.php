@@ -1545,7 +1545,11 @@ try {
     }
     check($state === 'done' && is_file("$webOut/index.html"), 'publish: Publish everything puts back a deleted file');
     $st = new \LouDesktop\Deploy\Status($work);
-    $st->lock();
+    // the lock is let go right after "done" is written, not after deleting the temporary build
+    for ($i = 0; $i < 20 && !($locked = $st->lock()); $i++) {
+        usleep(10_000);
+    }
+    check($locked, 'publish: the next one can start as soon as one is done');
     foreach ([[['step' => 'start'], '0%', 'Building the site'], [['step' => 'build', 'done' => 5, 'total' => 10], '25%', '5 of 10 pages'], [['step' => 'send', 'done' => 5, 'total' => 10, 'name' => 'Web'], '75%', 'Sending to Web: 5 of 10']] as [$s, $pc, $label]) {
         $st->write(['state' => 'running'] + $s);
         $body = $http('GET', "$admin?r=publish-status", $cookie())['body'];
