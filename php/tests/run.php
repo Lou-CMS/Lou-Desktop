@@ -1357,6 +1357,24 @@ try {
     check(($n['ok'] ?? false) && is_file("$tmp/From release.lou"), 'core: new site from the downloaded Lou\'s starter ' . ($n['error'] ?? ''));
     putenv('LOU_DESKTOP_UPDATES');
 
+    // a site from a server names the official plugins it needs only by using them: they are switched on when it opens
+    $cli('new', "$tmp/Plugins.lou");
+    $pw = "$tmp/plugins-work";
+    SiteFile::open("$tmp/Plugins.lou", $pw);
+    $t = (glob("$pw/site/templates/layout.php") ?: glob("$pw/site/templates/*.php"))[0];
+    file_put_contents($t, "<?php if (false) { \$v->lightbox->gallery(); } ?>\n" . file_get_contents($t));
+    $cfg = (require "$pw/site/config.php");
+    $cfg['forms']['upload'] = ['fields' => ['doc' => 'file|max:1'], 'actions' => [['store']]];
+    file_put_contents("$pw/site/config.php", "<?php\nreturn " . var_export($cfg, true) . ";\n");
+    SiteFile::save($pw, "$tmp/Plugins.lou");
+    Files::removeDir($pw);
+    $o = $cli('open', "$tmp/Plugins.lou", $pw);
+    check(($o['ok'] ?? false) && ($o['built'] ?? false), 'plugins: a site that uses Lightbox and Form uploads opens ' . ($o['error'] ?? ''));
+    $on = array_keys(array_filter(\Lou\Plugin\Plugins::of((new WorkingCopy($pw))->app())->state(), static fn (array $p): bool => ($p['enabled'] ?? false) === true));
+    check(array_diff(['lightbox', 'form-uploads', 'forms'], $on) === [] && !in_array('admin-bar', $on, true), 'plugins: those it uses, and what they need, are on: ' . implode(', ', $on));
+    $o = $cli('open', "$tmp/Plugins.lou", $pw);
+    check(($o['ok'] ?? false) && ($o['plugins'] ?? null) === [] && $o['built'] === false, 'plugins: nothing to do the next time');
+
     // new sites start from one of Lou's starter sites
     $n = $cli('new', "$tmp/My blog.lou", 'blog');
     check(($n['ok'] ?? false), 'new: a blog ' . ($n['error'] ?? ''));
@@ -1527,7 +1545,11 @@ try {
     }
     check($state === 'done' && is_file("$webOut/index.html"), 'publish: Publish everything puts back a deleted file');
     $st = new \LouDesktop\Deploy\Status($work);
-    $st->lock();
+    // the lock is let go right after "done" is written, not after deleting the temporary build
+    for ($i = 0; $i < 20 && !($locked = $st->lock()); $i++) {
+        usleep(10_000);
+    }
+    check($locked, 'publish: the next one can start as soon as one is done');
     foreach ([[['step' => 'start'], '0%', 'Building the site'], [['step' => 'build', 'done' => 5, 'total' => 10], '25%', '5 of 10 pages'], [['step' => 'send', 'done' => 5, 'total' => 10, 'name' => 'Web'], '75%', 'Sending to Web: 5 of 10']] as [$s, $pc, $label]) {
         $st->write(['state' => 'running'] + $s);
         $body = $http('GET', "$admin?r=publish-status", $cookie())['body'];

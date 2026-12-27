@@ -245,7 +245,9 @@ async function check() {
   } else if (document.getElementById('cards').childElementCount > 0) {
     status('ok', versionsText());
   } else {
-    status('ok', 'Up to date · ' + versionsText());
+    // only fixes of the bundled Lou line are downloaded; a bigger Lou version needs a new app
+    const next = core.value.beyond;
+    status('ok', next ? versionsText() + ' · Lou ' + next + ' comes with the next Lou Desktop' : 'Up to date · ' + versionsText());
   }
 }
 

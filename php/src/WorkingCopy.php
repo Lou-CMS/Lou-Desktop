@@ -33,8 +33,8 @@ final class WorkingCopy
     }
 
     /**
-     * Make the copy ready for the admin: the folders, the desktop profile, the official plugins of the Lou in use, and
-     * a local build when there is none, the site was just read from its file or folder (siteChanged()), or it was made
+     * Make the copy ready for the admin: the folders, the desktop profile, the official plugins of the Lou in use
+     * (those the site needs are switched on), and a local build when there is none, the site was just read from its file or folder (siteChanged()), or it was made
      * by another Lou version (after a Lou update).
      */
     public function prepare(): array
@@ -47,7 +47,7 @@ final class WorkingCopy
         (new SiteHistory($this->dir))->bringIn();
         $this->writeEnv();
         $this->buildHere();
-        $plugins = $this->syncPlugins();
+        $plugins = [...$this->syncPlugins(), ...$this->addUsedPlugins()];
         $this->installOwnPlugins();
         $built = null;
         if (is_file($this->dir . self::REBUILD) || !is_file($this->app()->outputDir() . '/index.html') || Updater::needsRebuild($this->app()) || $plugins !== []) {
@@ -160,6 +160,64 @@ final class WorkingCopy
             Plugins::forget($app);
         }
         return $updated;
+    }
+
+    /**
+     * A site from a server or a zip brings no plugins, only the templates and forms that use them, and the build stops
+     * without them. The official ones come with the app's Lou, so those in use are installed and switched on. Lou
+     * doesn't let anyone disable a plugin in use, so this never undoes a choice. @return list<string> ids switched on
+     */
+    private function addUsedPlugins(): array
+    {
+        $app = $this->app();
+        $seeds = Plugins::seeds($this->dir);
+        $want = array_values(array_intersect($this->usedPlugins(), array_keys($seeds)));
+        for ($i = 0; $i < count($want); $i++) {   // and what those need themselves
+            $want = array_values(array_unique([...$want, ...array_intersect($seeds[$want[$i]]->requires, array_keys($seeds))]));
+        }
+        $have = Plugins::of($app);
+        $add = array_values(array_filter($want, static fn (string $id): bool => !$have->isEnabled($id) && $seeds[$id]->fitsLou(App::VERSION)));
+        if ($add === []) {
+            return [];
+        }
+        foreach ($add as $id) {
+            if ($have->get($id) === null) {
+                Plugins::installSeed($app, $id);
+            }
+        }
+        Settings::update($app, static function (array $s) use ($add): array {
+            foreach ($add as $id) {
+                $s['plugins'][$id] = ['enabled' => true] + (is_array($s['plugins'][$id] ?? null) ? $s['plugins'][$id] : []);
+            }
+            return $s;
+        });
+        Plugins::forget($app);
+        return $add;
+    }
+
+    /** @return list<string> plugins this site can't be built without: $v-><id> in a template, a form's subscribe action or file field */
+    private function usedPlugins(): array
+    {
+        $used = [];
+        foreach (Files::listFiles("$this->dir/site/templates") as $rel) {
+            if (str_ends_with($rel, '.php')
+                && preg_match_all('/\$v\s*->\s*([a-z][a-z0-9_]*)\s*->/', (string) file_get_contents("$this->dir/site/templates/$rel"), $m)) {
+                array_push($used, ...$m[1]);
+            }
+        }
+        foreach ((array) ($this->app()->config['forms'] ?? []) as $form) {
+            foreach ((array) ($form['fields'] ?? []) as $rules) {
+                if (is_string($rules) && explode('|', $rules)[0] === 'file') {
+                    $used[] = 'form-uploads';
+                }
+            }
+            foreach ((array) ($form['actions'] ?? []) as $a) {
+                if (is_array($a) && ($a[0] ?? $a['type'] ?? '') === 'subscribe') {
+                    $used[] = 'newsletter';
+                }
+            }
+        }
+        return array_values(array_unique($used));
     }
 
     /**

@@ -12,12 +12,23 @@ name: Build
 # (named after craft.yml's hash) and later builds download it; it's built again only when craft.yml changes.
 # Test builds are for Windows only. All platforms are built when the version has its section in CHANGELOG.md (a release)
 # and when the workflow is started by hand (Actions → Build → Run workflow).
+# GitHub is often short of Apple chip machines and cancels the job after 15 minutes. Started by hand, the Apple chip app
+# can be built on an Intel Mac instead: with the static PHP that was tested on an Apple chip when it was made, but without
+# running the finished app.
 # Branches build through their pull request only, so a push doesn't build the same commit twice.
 on:
   push:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      platforms:
+        description: "all, or some of: windows-x64 linux-x64 macos-arm64 macos-x64"
+        default: all
+      apple_chip_on_intel:
+        description: "Build the Apple chip app on an Intel Mac (when GitHub has no Apple chip machine free)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -39,6 +50,9 @@ jobs:
 
       - name: Windows only, or all of them
         id: pick
+        env:
+          PLATFORMS: ${{ inputs.platforms || 'all' }}
+          ON_INTEL: ${{ inputs.apple_chip_on_intel || false }}
         run: |
           list='[
             {"name": "windows-x64", "os": "windows-2022", "target": "x86_64-pc-windows-msvc", "spc": "spc-windows-x64.exe", "bundles": "nsis"},
@@ -48,6 +62,13 @@ jobs:
           ]'
           if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] && ! php php/release.php notes "$(php php/release.php version)" > /dev/null 2>&1; then
             list=$(jq '[.[] | select(.name == "windows-x64")]' <<< "$list")
+          fi
+          if [ "$PLATFORMS" != all ]; then
+            list=$(jq --arg p "$PLATFORMS" '($p | [splits("[ ,]+")]) as $want | [.[] | select(.name as $n | $want | index($n))]' <<< "$list")
+            if [ "$(jq length <<< "$list")" = 0 ]; then echo "::error::No such platform: $PLATFORMS"; exit 1; fi
+          fi
+          if [ "$ON_INTEL" = true ]; then
+            list=$(jq 'map(if .name == "macos-arm64" then . + {"os": "macos-15-intel", "cross": true} else . end)' <<< "$list")
           fi
           echo "list=$(jq -c . <<< "$list")" >> "$GITHUB_OUTPUT"
 
@@ -64,6 +85,9 @@ jobs:
         shell: bash
     env:
       EXE: ${{ startsWith(matrix.os, 'windows') && '.exe' || '' }}
+      # the PHP that runs the checks: the bundled one, or this machine's when it builds for another processor
+      HOST_PHP: php-build/out/${{ matrix.cross && 'host-php' || (startsWith(matrix.os, 'windows') && 'php.exe' || 'php') }}
+      OUT: src-tauri/target/${{ matrix.cross && format('{0}/release', matrix.target) || 'release' }}
       # macOS: run on Big Sur and later, not only on the runner's version
       MACOSX_DEPLOYMENT_TARGET: '11.0'
     steps:
@@ -97,8 +121,15 @@ jobs:
             mv "php-build/out/$name" "php-build/out/php$EXE"
             chmod +x "php-build/out/php$EXE"
             echo "cache-hit=true" >> "$GITHUB_OUTPUT"
+          elif [ "${{ matrix.cross }}" = true ]; then
+            echo "::error::No $name yet: it can only be built on an Apple chip machine"
+            exit 1
           else
             echo "::notice::No $name yet: building static PHP"
+          fi
+          if [ "${{ matrix.cross }}" = true ]; then
+            gh release download static-php --repo "$GITHUB_REPOSITORY" --pattern "${name/arm64/x64}" --output php-build/out/host-php
+            chmod +x php-build/out/host-php
           fi
 
       - name: Build static PHP
@@ -150,12 +181,12 @@ jobs:
 
       - name: Ad-hoc sign PHP (macOS)
         if: startsWith(matrix.os, 'macos')
-        run: codesign --force --sign - php-build/out/php
+        run: codesign --force --sign - php-build/out/php "$HOST_PHP"
 
       - name: Check PHP
         run: |
-          php-build/out/php$EXE -n -v
-          php-build/out/php$EXE -n php/desktop.php check
+          "$HOST_PHP" -n -v
+          "$HOST_PHP" -n php/desktop.php check
 
       # Lou updates: the static PHP must reach GitHub over TLS (its own CA lookup on each OS). A GitHub rate limit
       # answer is fine here; a connection or certificate failure is not.
@@ -163,7 +194,7 @@ jobs:
         env:
           LOU_DESKTOP_UPDATES: ${{ runner.temp }}/lou-core
         run: |
-          out=$(php-build/out/php$EXE -n php/desktop.php core-check) || true
+          out=$("$HOST_PHP" -n php/desktop.php core-check) || true
           echo "$out"
           if echo "$out" | grep -q '"ok":false' && echo "$out" | grep -q 'failed:'; then exit 1; fi
 
@@ -190,7 +221,7 @@ jobs:
 
       - name: PHP tests and benchmark with the static PHP
         run: |
-          php-build/out/php$EXE -n -d memory_limit=512M php/tests/run.php --json --bench=500 | tee php-tests.txt
+          "$HOST_PHP" -n -d memory_limit=512M php/tests/run.php --json --bench=500 | tee php-tests.txt
           tail -n 1 php-tests.txt > timings.json
 
       # ------------------------------------------------------------ app
@@ -210,13 +241,15 @@ jobs:
             ~/.cargo/bin/cargo-tauri*
             ~/.cargo/registry
             src-tauri/target
-          key: rust-${{ matrix.name }}-${{ hashFiles('src-tauri/Cargo.lock') }}
-          restore-keys: rust-${{ matrix.name }}-
+          # built for another processor: the cache of the machine's own kind, whose tools run here
+          key: rust-${{ matrix.cross && 'macos-x64' || matrix.name }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: rust-${{ matrix.cross && 'macos-x64' || matrix.name }}-
 
       - name: Rust and the Tauri CLI
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+          rustup target add ${{ matrix.target }}
           command -v cargo-tauri || cargo install tauri-cli --version "^2" --locked
 
       - name: Build the app
@@ -236,8 +269,8 @@ jobs:
           fi
           start=$(date +%s)
           # the Rust cache can hold the installers of an earlier version, which must not end up as this one's
-          rm -rf target/release/bundle
-          cargo tauri build --bundles ${{ matrix.bundles }} "${updater[@]}"
+          rm -rf "../$OUT/bundle"
+          cargo tauri build ${{ matrix.cross && format('--target {0}', matrix.target) || '' }} --bundles ${{ matrix.bundles }} "${updater[@]}"
           echo "APP_BUILD_SECONDS=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
 
       - name: Save the Rust cache
@@ -253,24 +286,24 @@ jobs:
       - name: Release files
         run: |
           shopt -s nullglob
-          version=$(php-build/out/php$EXE -r 'echo json_decode(file_get_contents("src-tauri/tauri.conf.json"))->version;')
+          version=$("$HOST_PHP" -r 'echo json_decode(file_get_contents("src-tauri/tauri.conf.json"))->version;')
           cargo_version=$(sed -n 's/^version = "\(.*\)"/\1/p' src-tauri/Cargo.toml | head -n 1)
           if [ "$version" != "$cargo_version" ]; then
             echo "::error::tauri.conf.json says $version, Cargo.toml says $cargo_version"
             exit 1
           fi
           n="Lou-Desktop_${version}_${{ matrix.name }}"
-          b=src-tauri/target/release/bundle
+          b="$OUT/bundle"
           mkdir -p dist
           copy() {   # copy <file> <name>, plus its update signature when there is one
             cp "$1" "dist/$2"
             if [ -f "$1.sig" ]; then cp "$1.sig" "dist/$2.sig"; fi
           }
-          for f in $b/nsis/*-setup.exe; do copy "$f" "$n-setup.exe"; done
-          for f in $b/dmg/*.dmg; do copy "$f" "$n.dmg"; done
-          for f in $b/macos/*.app.tar.gz; do copy "$f" "$n.app.tar.gz"; done
-          for f in $b/appimage/*.AppImage; do copy "$f" "$n.AppImage"; done
-          for f in $b/deb/*.deb; do copy "$f" "$n.deb"; done
+          for f in "$b"/nsis/*-setup.exe; do copy "$f" "$n-setup.exe"; done
+          for f in "$b"/dmg/*.dmg; do copy "$f" "$n.dmg"; done
+          for f in "$b"/macos/*.app.tar.gz; do copy "$f" "$n.app.tar.gz"; done
+          for f in "$b"/appimage/*.AppImage; do copy "$f" "$n.AppImage"; done
+          for f in "$b"/deb/*.deb; do copy "$f" "$n.deb"; done
           if [ "${{ matrix.name }}" = windows-x64 ]; then
             # the portable zip (and Scoop) = the installer's files; .portable turns the app's own updater off
             7z x -y -oportable "dist/$n-setup.exe" > /dev/null
@@ -293,12 +326,13 @@ jobs:
           ls -la dist
 
       - name: Assistants (lou-desktop mcp over stdio)
+        if: ${{ !matrix.cross }}
         timeout-minutes: 2
         run: |
           # the built program, the way an assistant app starts it: no window, MCP on stdin/stdout
           case "${{ matrix.name }}" in
             windows-*) exe="portable/$(cat dist/windows-exe.txt)" ;;
-            macos-*) app=$(ls -d src-tauri/target/release/bundle/macos/*.app); exe="$app/Contents/MacOS/$(ls "$app/Contents/MacOS" | grep -v '^lou-php' | head -n 1)" ;;
+            macos-*) app=$(ls -d $OUT/bundle/macos/*.app); exe="$app/Contents/MacOS/$(ls "$app/Contents/MacOS" | grep -v '^lou-php' | head -n 1)" ;;
             *) exe=src-tauri/target/release/lou-desktop ;;
           esac
           printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"ci"}}}' \
@@ -306,6 +340,17 @@ jobs:
             '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_open_sites","arguments":{}}}' | "$exe" mcp > mcp.txt
           head -c 600 mcp.txt; echo
           grep -q '"name":"lou-desktop"' mcp.txt && grep -q '"describe_site"' mcp.txt && grep -q 'No site is open' mcp.txt
+
+      # can't run here: at least both programs in the app are for the right processor, and the signature holds
+      - name: The app for the other processor
+        if: matrix.cross
+        run: |
+          app=$(ls -d "$OUT"/bundle/macos/*.app)
+          for f in "$app"/Contents/MacOS/*; do
+            echo "$f: $(lipo -archs "$f")"
+            [ "$(lipo -archs "$f")" = arm64 ]
+          done
+          codesign --verify --deep --strict "$app"
 
       - name: Rust tests (secrets broker)
         if: startsWith(matrix.os, 'ubuntu')
@@ -320,11 +365,11 @@ jobs:
             echo "|---|---|"
             php_size=$(wc -c < "php-build/out/php$EXE")
             echo "| Static PHP binary | $(( php_size / 1024 / 1024 )) MB |"
-            find src-tauri/target/release/bundle -maxdepth 2 -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.AppImage' -o -name '*.deb' \) | while read -r f; do
+            find $OUT/bundle -maxdepth 2 -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.AppImage' -o -name '*.deb' \) | while read -r f; do
               echo "| $(basename "$f") | $(( $(wc -c < "$f") / 1024 / 1024 )) MB |"
             done
-            if [ -d src-tauri/target/release/bundle/macos ]; then
-              echo "| Lou Desktop.app (unpacked) | $(du -sm src-tauri/target/release/bundle/macos/*.app | cut -f1) MB |"
+            if [ -d $OUT/bundle/macos ]; then
+              echo "| Lou Desktop.app (unpacked) | $(du -sm $OUT/bundle/macos/*.app | cut -f1) MB |"
             fi
             echo
             echo "PHP build: ${PHP_BUILD_SECONDS:-cached} s, app build: ${APP_BUILD_SECONDS:-?} s"

@@ -203,21 +203,23 @@ final class Deployer
             $result = $base + ['files' => count($files), 'sent' => count($send), 'removed' => count($remove),
                 'unchanged' => count($files) - count($send), 'bytes' => $bytes, 'pages' => (int) $built['pages'],
                 'ms' => intdiv(hrtime(true) - $t0, 1_000_000), 'warnings' => array_values($built['warnings'])];
-            $status->write(['state' => 'done'] + $result);
+            $end = ['state' => 'done'] + $result;
             return $result;
         } catch (DeployCancelled $e) {
-            $status->write($base + ['state' => 'cancelled']);
+            $end = $base + ['state' => 'cancelled'];
             throw $e;
         } catch (UnknownServer $e) {
-            $status->write($base + ['state' => 'ask', 'setting' => $e->setting, 'key' => $e->key, 'host' => $e->host, 'about' => $e->about]);
+            $end = $base + ['state' => 'ask', 'setting' => $e->setting, 'key' => $e->key, 'host' => $e->host, 'about' => $e->about];
             throw $e;
         } catch (\Throwable $e) {
             $message = $e instanceof DeployException ? $e->getMessage() : 'Publishing stopped: ' . $e->getMessage();
-            $status->write($base + ['state' => 'failed', 'error' => $message]);
+            $end = $base + ['state' => 'failed', 'error' => $message];
             throw $e instanceof DeployException ? $e : new DeployException($message, 0, $e);
         } finally {
+            // how it ended is told last: whoever reads it can publish again at once, without waiting for the cleaning up
             Files::removeDir($tmp);
             $status->forgetCancel();
+            $status->write($end);
             $status->unlock();
         }
     }
