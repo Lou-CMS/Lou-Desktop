@@ -1534,6 +1534,10 @@ try {
     check(str_contains($http('GET', "$admin?r=publish-target&type=zip", $cookie())['body'], 'data-desktop-pick="zip"'), 'publish: the zip field has a save-as Browse button');
     $csrfTok = rawurlencode($m[1] ?? '');
     $origin = ['Origin' => "http://127.0.0.1:$port"];
+    // the page's own list of places from here on, not what the tests above left (with real servers, some of those are behind)
+    foreach (array_keys((new \LouDesktop\Deploy\Targets($work))->all()) as $old) {
+        (new \LouDesktop\Deploy\Targets($work))->delete($old, Secrets::forSite($work));
+    }
     $webOut = "$tmp/published-from-admin";
     $save = $http('POST', "$admin?r=publish-target", $cookie() + $origin, "_csrf=$csrfTok&type=folder&name=Web&s_path=" . rawurlencode($webOut));
     check($save['status'] === 303, 'publish: a target is saved from the form ' . $save['status']);
