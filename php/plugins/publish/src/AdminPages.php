@@ -8,37 +8,23 @@ use Lou\Http\Response;
 use Lou\Plugin\AdminContext;
 use LouDesktop\Deploy\DeployException;
 use LouDesktop\Deploy\Launcher;
-use LouDesktop\Deploy\LocalFiles;
 use LouDesktop\Deploy\Status;
 use LouDesktop\Deploy\Targets;
 use LouDesktop\Secrets;
 use LouDesktop\SiteHistory;
 use LouDesktop\SiteState;
 
-/** Publish: the targets of this site, publishing to one, and how it went. */
+/** Adding and changing the places a site goes to, publishing to one of them alone, and how it went. */
 final class AdminPages
 {
     public function __construct(private readonly AdminContext $a)
     {
     }
 
+    /** The places are on Lou's Publish page. */
     public function rGetPublish(): Response
     {
-        $work = $this->work();
-        $targets = new Targets($work);
-        $app = $this->a->app();
-        $all = $targets->all();
-        $local = new LocalFiles($app);
-        $files = $all === [] ? null : $local->hashes();
-        $list = [];
-        foreach ($all as $id => $t) {
-            $manifest = $targets->manifest($id);
-            $list[] = $t + ['manifest' => $manifest, 'address' => Targets::address($t, $app), 'changes' => $files === null ? null : array_sum(LocalFiles::changes($local->forTarget($files, $t), $manifest['files'] ?? []))];
-        }
-        return $this->a->page($this->a->tr('Publish to the web'), 'publish', [
-            'targets' => $list, 'status' => (new Status($work))->read(),
-            'baseUrl' => (string) ($app->config['base_url'] ?? ''), 'baseUrlReal' => $app->baseUrlConfigured(),
-        ]);
+        return $this->a->done('review', '');
     }
 
     public function rGetPublishTarget(): Response
@@ -47,7 +33,7 @@ final class AdminPages
         $target = $id !== '' ? (new Targets($this->work()))->get($id) : null;
         $type = $target['type'] ?? (string) ($this->a->req->query['type'] ?? '');
         if (!isset(Targets::TYPES[$type])) {
-            return $this->a->done('publish', $this->a->tr('Choose what to publish to.'));
+            return $this->a->done('review', $this->a->tr('Choose what to publish to.'));
         }
         $secretsSaved = [];
         foreach (Targets::TYPES[$type]['settings'] as $field => $def) {
@@ -80,20 +66,20 @@ final class AdminPages
                 'input' => ['name' => (string) $req->input('name')] + array_filter($input, static fn (string $f): bool => (Targets::TYPES[$type]['settings'][$f][1] ?? '') !== 'secret', ARRAY_FILTER_USE_KEY),
             ], 422);
         }
-        return $this->a->done('publish', $this->a->tr('Saved.'));
+        return $this->a->done('review', $this->a->tr('Saved.'));
     }
 
     public function rPostPublishTargetDelete(): Response
     {
         (new Targets($this->work()))->delete((string) $this->a->req->input('id'), $this->secrets());
-        return $this->a->done('publish', $this->a->tr('Removed. Nothing was deleted where it published to.'));
+        return $this->a->done('review', $this->a->tr('Removed. Nothing was deleted where it published to.'));
     }
 
     public function rPostPublishRun(): Response
     {
         $id = (string) $this->a->req->input('id');
         if ((new Targets($this->work()))->get($id) === null) {
-            return $this->a->done('publish', $this->a->tr('That target no longer exists.'));
+            return $this->a->done('review', $this->a->tr('That target no longer exists.'));
         }
         try {
             if ($this->a->req->input('all') === '1' && !(new Status($this->work()))->running()) {
@@ -101,7 +87,7 @@ final class AdminPages
             }
             Launcher::start($this->work(), $id);
         } catch (DeployException $e) {
-            return $this->a->done('publish', $e->getMessage());
+            return $this->a->done('review', $e->getMessage());
         }
         return $this->a->done('publish-status', '');
     }
@@ -109,11 +95,12 @@ final class AdminPages
     /** "This is my server" after a publish stopped to ask (state "ask"): remember its key and publish. */
     public function rPostPublishTrust(): Response
     {
-        $s = (new Status($this->work()))->read() ?? [];
+        $last = (new Status($this->work()))->read() ?? [];
         $id = (string) $this->a->req->input('id');
+        $s = array_values(array_filter((array) ($last['places'] ?? [$last]), static fn (array $p): bool => ($p['target'] ?? null) === $id))[0] ?? [];
         // the key comes from the question that was asked, and only while it is still that question
-        if (($s['state'] ?? '') !== 'ask' || ($s['target'] ?? null) !== $id || !hash_equals((string) ($s['key'] ?? ''), (string) $this->a->req->input('key'))) {
-            return $this->a->done('publish', $this->a->tr('Something changed meanwhile. Publish again.'));
+        if (($s['state'] ?? '') !== 'ask' || !hash_equals((string) ($s['key'] ?? ''), (string) $this->a->req->input('key'))) {
+            return $this->a->done('review', $this->a->tr('Something changed meanwhile. Publish again.'));
         }
         (new Targets($this->work()))->remember($id, (string) $s['setting'], (string) $s['key']);
         return $this->rPostPublishRun();

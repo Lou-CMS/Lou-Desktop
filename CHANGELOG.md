@@ -22,14 +22,15 @@ files to any web host.
 - Publish to a folder, a zip file, FTP/FTPS, SFTP, GitHub Pages, GitLab Pages, Netlify or Cloudflare Pages. Only
   changed files are sent. Passwords and tokens are kept in the system's keychain, never in the site.
   A progress bar shows building and sending from the start, and Cancel stops it; the next try sends the rest.
-  The Publish page says how many files changed for each place; Publish everything is there for when files on the server
-  were changed or deleted by other means.
+- One Publish page: your changes with a preview of the whole site on the left, the places it goes to on the right. One
+  button publishes to every ticked place, one after another. A place that missed something gets it with the next publish;
+  "Publish everything" in its menu is there for when files on the server were changed or deleted by other means.
 - Safe to open sites from other people: when a site's templates hold code a normal Lou site doesn't need, Lou Desktop
   asks before any of it runs. A saved password only ever goes to the server it was typed for, also when a site's file
   comes back with another server in it.
 - FTPS checks the server's certificate, and SFTP asks about a server it doesn't know yet, before the password is sent.
 - GitHub Pages: works at owner.github.io/repository/ too, starts with a new and empty repository, and is quick: pages
-  and styles travel a hundred at a time, pictures several at once. Its card says which address the site has there.
+  and styles travel a hundred at a time, pictures several at once. The Publish page says which address the site has there.
   A domain of your own is a setting of that place: a site address in Settings alone never redirects GitHub's one.
 - The top bar links to the copy on this computer and to the published site.
 - The host gets its settings too: on Netlify and Cloudflare Pages the security headers and real redirects (_headers,
@@ -47,7 +48,7 @@ files to any web host.
 - A tidier start window: recent sites show when they were opened; updates are one quiet line, with a card only
   when there is something to install (portable copies get the Scoop command and a download link).
 - Connect Claude Desktop or another assistant app (Help → Connect an AI assistant): it works on the site open in
-  Lou Desktop through Lou's MCP tools, and its changes wait in Review. For Claude Desktop also as an add-on (.mcpb).
+  Lou Desktop through Lou's MCP tools, and its changes wait on the Publish page. For Claude Desktop also as an add-on (.mcpb).
 - Publish targets for a folder or a zip file have a Browse… button with the system's folder picker or save dialog.
 - Recent sites: the 5 last opened. Right click one to open it, show it in its folder or remove it from the list.
 - Comes with Lou 0.14.0.

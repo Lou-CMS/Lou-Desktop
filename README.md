@@ -106,7 +106,7 @@ Tauri window (system webview)  ──http──▶  bundled static PHP, php -S 1
   (`POST /_lou-desktop/mcp`, run by `Mcp/SiteCall.php`). The app keeps the open sites in
   `<app data>/open-sites.json` (site id, name, port, and a per-launch MCP key for each window's server). That
   endpoint wants the key in a header and refuses anything with an `Origin` header, so no web page gets in. As
-  on a server, the assistant works in its own draft and its changes wait in Review. It works on the only open
+  on a server, the assistant works in its own draft and its changes wait on the Publish page. It works on the only open
   site, or the one in front, and stays with it; a closed site is reported, not swapped for another.
 
 ## Install

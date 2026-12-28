@@ -4,15 +4,20 @@ $state = (string) ($status['state'] ?? '');
 $sending = ($status['step'] ?? '') === 'send';
 $total = (int) ($status['total'] ?? 0);
 $done = (int) ($status['done'] ?? 0);
-// one bar for both halves: building the site, then sending it
-$percent = $sending ? 50 + intdiv(50 * $done, max(1, $total)) : intdiv(50 * $done, max(1, $total));
+// one bar for both halves: building the site (unless this computer's copy is what goes out), then sending it; and for every place
+$percent = intdiv(100 * $done, max(1, $total));
+$percent = !empty($status['built']) ? $percent : ($sending ? 50 + intdiv($percent, 2) : intdiv($percent, 2));
+$parts = (int) ($status['parts'] ?? 1);
+$percent = intdiv(100 * (int) ($status['part'] ?? 0) + $percent, max(1, $parts));
+// one end for each place; a question's answer publishes to its place alone
+$ends = $status === null ? [] : (array) ($status['places'] ?? [$status]);
 ?>
 <?php if ($state === 'running'): ?><noscript><meta http-equiv="refresh" content="1"></noscript>
 <script src="/_lou-desktop/publish.js" defer></script><?php endif ?>
 <link rel="stylesheet" href="/_lou-desktop/publish.css">
 <div class="page-head">
   <h1><?= $t('Publishing') ?></h1>
-  <div class="page-actions"><a class="btn" href="<?= $self ?>?r=publish"><?= $t('Back to Publish') ?></a></div>
+  <div class="page-actions"><a class="btn" href="<?= $self ?>?r=review"><?= $t('Back to Publish') ?></a></div>
 </div>
 <div id="publish-status">
 <?php if ($status === null): ?>
@@ -31,7 +36,8 @@ $percent = $sending ? 50 + intdiv(50 * $done, max(1, $total)) : intdiv(50 * $don
     <?php endif ?>
   </section>
   <p class="muted"><?= $t('You can keep editing meanwhile. Changes you publish now go out next time.') ?></p>
-<?php elseif ($state === 'done'): ?>
+<?php else: foreach ($ends as $end): $state = (string) ($end['state'] ?? ''); $status = $end; $to = (string) ($end['name'] ?? ''); ?>
+<?php if ($state === 'done'): ?>
 <section class="card wide pub-result">
   <p><strong><?= $t('Published to {name}.', ['name' => (string) $status['name']]) ?></strong>
   <?= $t('{sent} files sent, {removed} removed, {unchanged} unchanged.', ['sent' => (int) $status['sent'], 'removed' => (int) $status['removed'], 'unchanged' => (int) $status['unchanged']]) ?></p>
@@ -53,16 +59,16 @@ $percent = $sending ? 50 + intdiv(50 * $done, max(1, $total)) : intdiv(50 * $don
     <input type="hidden" name="id" value="<?= $e((string) $status['target']) ?>">
     <input type="hidden" name="key" value="<?= $e((string) $status['key']) ?>">
     <button class="btn btn-primary" type="submit"><?= $t('Trust this server and publish') ?></button>
-    <a class="btn" href="<?= $self ?>?r=publish"><?= $t('Not now') ?></a>
+    <a class="btn" href="<?= $self ?>?r=review"><?= $t('Not now') ?></a>
   </form>
   <p class="muted"><small><?= $ssh ? $t('You are asked only once. If the server\'s identity changes later, publishing stops.') : $t('You are asked again only when the certificate changes.') ?></small></p>
 </section>
 <?php elseif ($state === 'failed'): ?>
-  <div class="alert alert-error"><strong><?= $t('Publishing did not finish.') ?></strong> <?= $e((string) ($status['error'] ?? '')) ?></div>
+  <div class="alert alert-error"><strong><?= $t('Publishing to {name} did not finish.', ['name' => $to]) ?></strong> <?= $e((string) ($status['error'] ?? '')) ?></div>
   <p class="muted"><?= $t('What did arrive is remembered: the next try sends the rest.') ?></p>
 <?php elseif ($state === 'cancelled'): ?>
-  <p><strong><?= $t('Publishing was cancelled.') ?></strong> <?= $t('Files that were already sent stay there. The next try sends the rest.') ?></p>
+  <p><strong><?= $t('Publishing to {name} was cancelled.', ['name' => $to]) ?></strong> <?= $t('Files that were already sent stay there. The next try sends the rest.') ?></p>
 <?php else: ?>
   <p class="muted"><?= $t('Publishing stopped (the app was closed?). The next try carries on.') ?></p>
-<?php endif ?>
+<?php endif; endforeach; endif ?>
 </div>

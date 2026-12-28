@@ -7,8 +7,10 @@ namespace LouDesktop\Deploy;
 use Lou\App;
 use Lou\Build\Builder;
 use Lou\Build\BuildLock;
+use Lou\Build\Job;
 use Lou\Http\HttpClient;
 use Lou\Build\StaticExport;
+use Lou\Support\Fs;
 use Lou\View;
 use LouDesktop\Files;
 use LouDesktop\Secrets;
@@ -17,7 +19,8 @@ use LouDesktop\WorkingCopy;
 /**
  * Publishing a site to a target, the same way for every kind of target:
  *
- *  1. build the site into a temporary folder (Lou's live build, then StaticExport's list: no PHP, no admin files),
+ *  1. build this computer's own live copy (public/) unless it is up to date, and take its files (StaticExport's list: no
+ *     PHP, no admin files) into a temporary folder,
  *  2. hash every file and compare with the manifest of the last deploy to this target (.lou/deploys/<id>.json),
  *  3. send only new and changed files (pictures, styles and scripts first, pages last, so a page never points to
  *     something not there yet), then remove the files the last deploy sent that are gone now.
@@ -113,29 +116,88 @@ final class Deployer
 
     /**
      * Publish to one target. Status goes to var/deploy-status.json as it runs.
-     * @return array{target: string, files: int, sent: int, removed: int, unchanged: int, bytes: int, pages: int, ms: int, warnings: list<string>}
+     * @return array{target: string, name: string, files: int, sent: int, removed: int, unchanged: int, bytes: int, pages: int, ms: int, warnings: list<string>}
      */
     public function run(string $id): array
     {
-        $targets = $this->targets();
-        $target = $targets->get($id);
-        if ($target === null) {
+        if ($this->targets()->get($id) === null) {
             throw new DeployException('That target no longer exists.');
         }
+        [$end, $error] = $this->all([$id])[0];
+        if ($error !== null) {
+            throw $error;
+        }
+        unset($end['state']);
+        return $end;
+    }
+
+    /**
+     * Publish to several targets, one after another. One that fails doesn't stop the others; Cancel stops them all.
+     * The status at the end is that of the first one that needs a look (or the last), with all of them under "places".
+     * @param list<string> $ids
+     * @return list<array<string, mixed>> how each one ended: state, target, name, …
+     */
+    public function runAll(array $ids): array
+    {
+        return array_column($this->all($ids), 0);
+    }
+
+    /** @param list<string> $ids @return list<array{0: array<string, mixed>, 1: ?\Throwable}> */
+    private function all(array $ids): array
+    {
         $status = $this->status();
         if (!$status->lock()) {
             throw new DeployException('This site is being published already.');
         }
+        $ended = [];
+        try {
+            foreach ($ids as $i => $id) {
+                $ended[] = $one = $this->one($id, count($ids) > 1 ? ['part' => $i, 'parts' => count($ids)] : []);
+                if ($one[0]['state'] === 'cancelled') {
+                    break;
+                }
+            }
+        } finally {
+            // how it ended is told last: whoever reads it can publish again at once, without waiting for the cleaning up
+            $ends = array_column($ended, 0);
+            $look = array_values(array_filter($ends, static fn (array $e): bool => $e['state'] !== 'done'))[0] ?? end($ends) ?: ['state' => 'stopped'];
+            $status->forgetCancel();
+            $status->write($look + (count($ids) > 1 ? ['places' => $ends] : []));
+            $status->unlock();
+        }
+        return $ended;
+    }
+
+    /**
+     * @param array<string, int> $part which of several places this is, for the progress page
+     * @return array{0: array<string, mixed>, 1: ?\Throwable} how it ended, and why it did not finish
+     */
+    private function one(string $id, array $part): array
+    {
+        $targets = $this->targets();
+        $target = $targets->get($id);
+        $about = ['target' => $id, 'name' => $target['name'] ?? ''];
+        $base = $about + $part;
+        $status = $this->status();
         $t0 = hrtime(true);
-        $base = ['target' => $id, 'name' => $target['name']];
         $tmp = $this->copy->app()->varDir . '/desktop-deploy-' . bin2hex(random_bytes(4));
         try {
+            if ($target === null) {
+                throw new DeployException('That target no longer exists.');
+            }
             $app = $this->copy->app();
             $transport = ($this->make)($target);
             if ($transport instanceof ChecksServer && $targets->manifest($id) === null) {
                 $transport->checkServer();   // the first time: a question about the server comes before the long build
             }
-            $built = $this->build($app, $tmp, $status, $base);
+            self::stopIfCancelled($status);
+            if (self::upToDate($app)) {
+                $base['built'] = true;   // no building part in the progress bar
+                $built = ['warnings' => []];
+            } else {
+                $built = $this->build($app, $status, $base);
+            }
+            $built['pages'] = self::take($app, $tmp);
             $files = [];
             $sub = SubFolder::for($target, $app);
             foreach ((new StaticExport($app))->files($tmp) as $rel) {
@@ -147,6 +209,7 @@ final class Deployer
                 $files[$rel] = (string) hash_file('sha256', "$tmp/$rel");
             }
             foreach (HostFiles::for($target, $app, $tmp) as $rel => $contents) {
+                @unlink("$tmp/$rel");   // a hard link too, maybe
                 file_put_contents("$tmp/$rel", $contents);
                 $files[$rel] = hash('sha256', $contents);
             }
@@ -200,39 +263,57 @@ final class Deployer
             if ($whole) {
                 $remove = array_values(array_diff(array_keys($last), array_keys($files)));   // gone with the new deploy
             }
-            $result = $base + ['files' => count($files), 'sent' => count($send), 'removed' => count($remove),
+            return [['state' => 'done'] + $about + ['files' => count($files), 'sent' => count($send), 'removed' => count($remove),
                 'unchanged' => count($files) - count($send), 'bytes' => $bytes, 'pages' => (int) $built['pages'],
-                'ms' => intdiv(hrtime(true) - $t0, 1_000_000), 'warnings' => array_values($built['warnings'])];
-            $end = ['state' => 'done'] + $result;
-            return $result;
+                'ms' => intdiv(hrtime(true) - $t0, 1_000_000), 'warnings' => array_values($built['warnings'])], null];
         } catch (DeployCancelled $e) {
-            $end = $base + ['state' => 'cancelled'];
-            throw $e;
+            return [$about + ['state' => 'cancelled'], $e];
         } catch (UnknownServer $e) {
-            $end = $base + ['state' => 'ask', 'setting' => $e->setting, 'key' => $e->key, 'host' => $e->host, 'about' => $e->about];
-            throw $e;
+            return [$about + ['state' => 'ask', 'setting' => $e->setting, 'key' => $e->key, 'host' => $e->host, 'about' => $e->about], $e];
         } catch (\Throwable $e) {
             $message = $e instanceof DeployException ? $e->getMessage() : 'Publishing stopped: ' . $e->getMessage();
-            $end = $base + ['state' => 'failed', 'error' => $message];
-            throw $e instanceof DeployException ? $e : new DeployException($message, 0, $e);
+            return [$about + ['state' => 'failed', 'error' => $message], $e instanceof DeployException ? $e : new DeployException($message, 0, $e)];
         } finally {
-            // how it ended is told last: whoever reads it can publish again at once, without waiting for the cleaning up
             Files::removeDir($tmp);
-            $status->forgetCancel();
-            $status->write($end);
-            $status->unlock();
         }
     }
 
-    /**
-     * Lou's live build into $tmp, in short parts so the progress page can show how far it is.
-     * @param array<string, mixed> $base
-     * @return array{pages: int, warnings: list<string>}
-     */
-    private function build(App $app, string $tmp, Status $status, array $base): array
+    /** Whether public/, this computer's own live build, holds what is in site/ now. */
+    private static function upToDate(App $app): bool
     {
+        $file = $app->varDir . '/live.json';
+        $live = is_file($file) ? json_decode((string) file_get_contents($file), true) : null;
+        // (built today: a page may show the date it was built on)
+        return is_array($live) && ($live['lou'] ?? '') === App::VERSION && substr((string) ($live['at'] ?? ''), 0, 10) === gmdate('Y-m-d')
+            && is_file($app->outputDir() . '/index.html') && ($live['site_hash'] ?? '') === Builder::siteHash($app);
+    }
+
+    /** The live build's files into $tmp, as hard links where possible: a host may need some of them changed. Returns the number of pages. */
+    private static function take(App $app, string $tmp): int
+    {
+        return BuildLock::run($app, static function () use ($app, $tmp): int {
+            $dir = $app->outputDir();
+            $pages = 0;
+            foreach ((new StaticExport($app))->files($dir, true) as $rel) {   // with .htaccess: HostFiles reads it
+                Fs::copyFile("$dir/$rel", "$tmp/$rel", true);
+                $pages += self::isPage($rel);
+            }
+            return $pages;
+        });
+    }
+
+    /**
+     * Lou's live build into public/, in short parts so the progress page can show how far it is.
+     * @param array<string, mixed> $base
+     * @return array{warnings: list<string>}
+     */
+    private function build(App $app, Status $status, array $base): array
+    {
+        if (($job = Job::active($app)) !== null) {
+            throw Job::busy($job);
+        }
         $builder = new Builder($app);
-        $state = BuildLock::run($app, static fn (): array => $builder->begin(View::MODE_LIVE, $tmp));
+        $state = BuildLock::run($app, static fn (): array => $builder->begin(View::MODE_LIVE));
         try {
             do {
                 $status->write($base + ['state' => 'running', 'step' => 'build', 'done' => (int) $state['next'], 'total' => (int) $state['total']]);
@@ -242,7 +323,7 @@ final class Deployer
                 });
             } while (!$rendered);
             $status->write($base + ['state' => 'running', 'step' => 'build', 'done' => (int) $state['total'], 'total' => (int) $state['total']]);
-            return BuildLock::run($app, static fn (): array => $builder->end($state));
+            return ['warnings' => BuildLock::run($app, static fn (): array => $builder->end($state))['warnings']];
         } catch (\Throwable $e) {
             $builder->abandon($state);
             throw $e;
