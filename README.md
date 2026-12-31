@@ -3,7 +3,11 @@
 Edit a [Lou](https://github.com/Lou-CMS/Lou) site on your own computer and export it as plain static files for any
 web host. No PHP hosting, no install of PHP: the app ships its own.
 
-**Status: packaging for the first release.** It opens a site (a `.lou` file or a folder) in its own window with Lou's admin, saves it back, and exports a
+> **Pre-alpha, work in progress.** Expect bugs and changes between versions. Keep a copy of your `.lou` files, and don't
+> rely on it for a website you can't afford to break yet. Please report what goes wrong in the
+> [issues](https://github.com/Lou-CMS/Lou-Desktop/issues).
+
+It opens a site (a `.lou` file or a folder) in its own window with Lou's admin, saves it back, and exports a
 static zip. The working copy runs in Lou core's desktop profile (`'profile' => 'desktop'` in its `.env.php`): builds
 have no PHP, the admin has no login screen and leaves out what needs a server, and the export is Lou's own static
 export. Lou updates come from Lou's signed releases. Secrets go to the OS keychain. Publishing works to a folder, a zip, FTP/FTPS, SFTP, GitHub Pages, GitLab Pages, Netlify and Cloudflare Pages; S3 and code signing come later. The app updates itself from its signed GitHub releases.
@@ -58,7 +62,7 @@ Tauri window (system webview)  ──http──▶  bundled static PHP, php -S 1
   sites pass and open right away; for any other it asks whether you trust the site before anything runs, and again
   when such a file changes. A saved password belongs to the server it was typed for: when a site's file comes back
   naming another server, it is not sent there.
-- **Publish to the web** is a screen in the admin's menu: Lou Desktop's own plugin (`php/plugins/publish/`),
+- **Publish** is one page in the admin's menu, with the changes and the places they go to. The places are Lou Desktop's own plugin (`php/plugins/publish/`),
   installed into every working copy's `local-plugins/` and kept on. Each site has its own list of places to
   publish to (targets, in `.lou/targets.json`, so they travel with the file; passwords go to the keychain). A
   publish runs in its own PHP process (`desktop.php deploy`), so the editor stays free. It builds the site into

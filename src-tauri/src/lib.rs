@@ -1240,7 +1240,7 @@ fn about_text(app_version: &str, core: &Value, channel: &str) -> String {
         "package" => "Updates: install the new .deb package.",
         _ => "Updates: Lou Desktop updates itself (Check for updates in the start window).",
     };
-    format!("Lou Desktop {app_version}\n{lou}\n\n{updates}")
+    format!("Lou Desktop {app_version} (pre-alpha, work in progress)\n{lou}\n\n{updates}")
 }
 
 /// Windows: the menu bar is drawn dark by muda, in the paint messages Windows sends for it. After a resize, maximize or
@@ -1492,7 +1492,7 @@ mod tests {
     #[test]
     fn about_names_both_versions() {
         let t = about_text("0.1.0", &json!({"ok": true, "version": "0.13.0", "source": "bundled"}), "portable");
-        assert!(t.starts_with("Lou Desktop 0.1.0\nLou 0.13.0\n"), "{t}");
+        assert!(t.starts_with("Lou Desktop 0.1.0 (pre-alpha, work in progress)\nLou 0.13.0\n"), "{t}");
         assert!(t.contains("Scoop"), "{t}");
         let t = about_text("0.1.0", &json!({"ok": true, "version": "0.13.1", "source": "updated"}), "app");
         assert!(t.contains("Lou 0.13.1 (a fix downloaded"), "{t}");
