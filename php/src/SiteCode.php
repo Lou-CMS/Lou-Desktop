@@ -72,7 +72,7 @@ final class SiteCode
         $allowed = $this->allowed();
         $open = [];
         foreach ($code as $rel => $contents) {
-            if (!self::harmless($contents) && !in_array(self::id($rel, $contents), $allowed, true)) {
+            if (!self::harmless($rel, $contents) && !in_array(self::id($rel, $contents), $allowed, true)) {
                 $open[$rel] = self::id($rel, $contents);
             }
         }
@@ -96,15 +96,19 @@ final class SiteCode
             return true;
         }
         $contents = self::read("$dir/$rel");
-        return self::harmless($contents) || in_array(self::id($rel, $contents), $this->allowed(), true);
+        return self::harmless($rel, $contents) || in_array(self::id($rel, $contents), $this->allowed(), true);
     }
 
-    private static function harmless(string $contents): bool
+    private static function harmless(string $rel, string $contents): bool
     {
         try {
-            \PhpToken::tokenize($contents, TOKEN_PARSE);
+            $tokens = \PhpToken::tokenize($contents, TOKEN_PARSE);
         } catch (\ParseError) {
             return true;   // PHP refuses to run any of it; opening the site then says where the mistake is
+        }
+        // config.php returns plain values; a variable in it could only be one of Lou's own (Windows ignores the case of the name)
+        if (strcasecmp($rel, 'site/config.php') === 0 && array_any($tokens, static fn (\PhpToken $t): bool => $t->is(T_VARIABLE))) {
+            return false;
         }
         return TemplateGuard::check($contents) === [];
     }

@@ -243,6 +243,10 @@ try {
         '$f = $v->forms', '$a = (array) $v->forms', 'try { $v->text("a"); } catch (Throwable $e) { }'] as $chain) {
         check((new SiteCode("$tmp/none"))->ask(['site/templates/page.php' => "<?php $chain; ?>"]) !== null, "code: a template that goes beyond the template helpers asks first: $chain");
     }
+    foreach (["['a' => (array) \$this]", "['a' => \$root]"] as $value) {
+        check((new SiteCode("$tmp/none"))->ask(['site/Config.php' => "<?php return $value;"]) !== null, "code: a config.php with variables asks first: $value");
+    }
+    check((new SiteCode("$tmp/none"))->ask(['site/config.php' => "<?php return ['name' => 'X'];"]) === null, 'code: a config.php of plain values opens without a question');
     $ran = "$tmp/code-ran";
     $goodConfig = (string) file_get_contents("$work/site/config.php");
     $badConfig = preg_replace('/<\?php/', '<?php touch(' . var_export($ran, true) . ');', $goodConfig, 1);
