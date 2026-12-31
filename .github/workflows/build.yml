@@ -12,9 +12,9 @@ name: Build
 # (named after craft.yml's hash) and later builds download it; it's built again only when craft.yml changes.
 # Test builds are for Windows only. All platforms are built when the version has its section in CHANGELOG.md (a release)
 # and when the workflow is started by hand (Actions → Build → Run workflow).
-# GitHub is often short of Apple chip machines and cancels the job after 15 minutes. Started by hand, the Apple chip app
-# can be built on an Intel Mac instead: with the static PHP that was tested on an Apple chip when it was made, but without
-# running the finished app.
+# GitHub is often short of Apple chip machines and cancels the job after 15 minutes, which would stop a release. So the
+# Apple chip app is built on an Intel Mac: with the static PHP that was tested on an Apple chip when it was made, but
+# without running the finished app. Started by hand, it can be built (and run) on an Apple chip instead.
 # Branches build through their pull request only, so a push doesn't build the same commit twice.
 on:
   push:
@@ -26,9 +26,9 @@ on:
         description: "all, or some of: windows-x64 linux-x64 macos-arm64 macos-x64"
         default: all
       apple_chip_on_intel:
-        description: "Build the Apple chip app on an Intel Mac (when GitHub has no Apple chip machine free)"
+        description: "Build the Apple chip app on an Intel Mac (GitHub often has no Apple chip machine free)"
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: read
@@ -52,7 +52,7 @@ jobs:
         id: pick
         env:
           PLATFORMS: ${{ inputs.platforms || 'all' }}
-          ON_INTEL: ${{ inputs.apple_chip_on_intel || false }}
+          ON_INTEL: ${{ github.event_name != 'workflow_dispatch' || inputs.apple_chip_on_intel }}
         run: |
           list='[
             {"name": "windows-x64", "os": "windows-2022", "target": "x86_64-pc-windows-msvc", "spc": "spc-windows-x64.exe", "bundles": "nsis"},

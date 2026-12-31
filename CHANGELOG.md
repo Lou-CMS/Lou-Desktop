@@ -4,9 +4,12 @@ Each release of Lou Desktop has a section here. The release job publishes a vers
 `## <version>` section for the version in `src-tauri/tauri.conf.json` and that version has no tag yet. Until then
 changes collect under `## Unreleased`.
 
-## Unreleased
+## 0.1.15
 
-The first release of Lou Desktop: edit a Lou website on your computer, without a server, and publish it as plain
+**Pre-alpha, work in progress.** Expect bugs and changes, keep a copy of your `.lou` files, and don't rely on it for a
+website you can't afford to break yet. Please report what goes wrong in the [issues](https://github.com/Lou-CMS/Lou-Desktop/issues).
+
+The first public release of Lou Desktop: edit a Lou website on your computer, without a server, and publish it as plain
 files to any web host.
 
 ### New
@@ -51,4 +54,4 @@ files to any web host.
   Lou Desktop through Lou's MCP tools, and its changes wait on the Publish page. For Claude Desktop also as an add-on (.mcpb).
 - Publish targets for a folder or a zip file have a Browse… button with the system's folder picker or save dialog.
 - Recent sites: the 5 last opened. Right click one to open it, show it in its folder or remove it from the list.
-- Comes with Lou 0.14.0.
+- Comes with Lou 0.16.2.

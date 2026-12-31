@@ -238,6 +238,10 @@ try {
         }
         check((new SiteCode("$tmp/none"))->ask(SiteCode::inFolder("$tmp/starter-$starterId")) === null, "code: the $starterId starter opens without a question");
     }
+    foreach (['$v->site->imageSizes()->write("x")', '$v->site->embeds()', '$v->site->collections()', '$v = $v->site; $v->config()',
+        'foreach ([$v->site] as $v) { $v->pages(); }', '$s = $v; $s->site'] as $chain) {
+        check((new SiteCode("$tmp/none"))->ask(['site/templates/page.php' => "<?php $chain; ?>"]) !== null, "code: a template that goes beyond the template helpers asks first: $chain");
+    }
     $ran = "$tmp/code-ran";
     $goodConfig = (string) file_get_contents("$work/site/config.php");
     $badConfig = preg_replace('/<\?php/', '<?php touch(' . var_export($ran, true) . ');', $goodConfig, 1);
