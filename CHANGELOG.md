@@ -4,6 +4,20 @@ Each release of Lou Desktop has a section here. The release job publishes a vers
 `## <version>` section for the version in `src-tauri/tauri.conf.json` and that version has no tag yet. Until then
 changes collect under `## Unreleased`.
 
+## 0.1.16
+
+Still **pre-alpha, work in progress**: keep a copy of your `.lou` files.
+
+### Changed
+
+- Comes with [Lou 0.17.0](https://github.com/Lou-CMS/Lou/releases/tag/v0.17.0). Templates get simpler helpers for list
+  items (`$post->title()`), and sites made with an earlier Lou Desktop open as before.
+
+### Fixed
+
+- The check of sites from other people is stricter: more kinds of code in a template bring up the question
+  "Do you trust this site?" before anything runs. Updating is recommended.
+
 ## 0.1.15
 
 **Pre-alpha, work in progress.** Expect bugs and changes, keep a copy of your `.lou` files, and don't rely on it for a

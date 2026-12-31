@@ -239,7 +239,8 @@ try {
         check((new SiteCode("$tmp/none"))->ask(SiteCode::inFolder("$tmp/starter-$starterId")) === null, "code: the $starterId starter opens without a question");
     }
     foreach (['$v->site->imageSizes()->write("x")', '$v->site->embeds()', '$v->site->collections()', '$v = $v->site; $v->config()',
-        'foreach ([$v->site] as $v) { $v->pages(); }', '$s = $v; $s->site'] as $chain) {
+        'foreach ([$v->site] as $v) { $v->pages(); }', '$s = $v; $s->site',
+        '$f = $v->forms', '$a = (array) $v->forms', 'try { $v->text("a"); } catch (Throwable $e) { }'] as $chain) {
         check((new SiteCode("$tmp/none"))->ask(['site/templates/page.php' => "<?php $chain; ?>"]) !== null, "code: a template that goes beyond the template helpers asks first: $chain");
     }
     $ran = "$tmp/code-ran";
