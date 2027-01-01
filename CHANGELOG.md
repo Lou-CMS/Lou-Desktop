@@ -4,6 +4,19 @@ Each release of Lou Desktop has a section here. The release job publishes a vers
 `## <version>` section for the version in `src-tauri/tauri.conf.json` and that version has no tag yet. Until then
 changes collect under `## Unreleased`.
 
+## Unreleased
+
+### New
+
+- A log file for finding out what went wrong: Help → Show log file (on a Mac, in the Lou Desktop menu). It notes
+  errors, and when the app started, opened, saved and published, with the versions in use. Passwords, keys and page
+  contents never go into it, and it is never sent anywhere. Attach it when you report a problem.
+
+### Changed
+
+- Comes with [Lou 0.18.0](https://github.com/Lou-CMS/Lou/releases/tag/v0.18.0): a mistyped key in a page file or in
+  `site/config.php` is reported when the site is built.
+
 ## 0.1.16
 
 Still **pre-alpha, work in progress**: keep a copy of your `.lou` files.

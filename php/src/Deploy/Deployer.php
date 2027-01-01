@@ -12,6 +12,7 @@ use Lou\Http\HttpClient;
 use Lou\Build\StaticExport;
 use Lou\Support\Fs;
 use Lou\View;
+use LouDesktop\AppLog;
 use LouDesktop\Files;
 use LouDesktop\Secrets;
 use LouDesktop\WorkingCopy;
@@ -153,6 +154,7 @@ final class Deployer
         try {
             foreach ($ids as $i => $id) {
                 $ended[] = $one = $this->one($id, count($ids) > 1 ? ['part' => $i, 'parts' => count($ids)] : []);
+                AppLog::line('publish', self::logLine($this->targets()->get($id)['type'] ?? '?', $one[0]) . ', sites/' . basename($this->copy->dir));
                 if ($one[0]['state'] === 'cancelled') {
                     break;
                 }
@@ -166,6 +168,18 @@ final class Deployer
             $status->unlock();
         }
         return $ended;
+    }
+
+    /** @param array<string, mixed> $end how one place ended, for the log: what kind of place, not its address */
+    private static function logLine(string $type, array $end): string
+    {
+        return "$type " . match ($end['state']) {
+            'done'   => "done in {$end['ms']} ms: {$end['sent']} sent, {$end['removed']} removed, {$end['unchanged']} unchanged"
+                . ($end['warnings'] === [] ? '' : ', warnings: ' . implode(' ', $end['warnings'])),
+            'failed' => 'failed: ' . $end['error'],
+            'ask'    => 'stopped to ask about the server',
+            default  => (string) $end['state'],
+        };
     }
 
     /**

@@ -144,6 +144,12 @@ and the AppImage download it, check its signature (Tauri's updater, ed25519 key;
 `.deb` don't update themselves: Scoop, a new zip or a new package does. Lou fixes of the bundled line still come in
 between, from Lou's own signed releases.
 
+**Logs.** `lou-desktop.log` in the app's data folder (Help → Show log file) has one line per event, from the app
+(`src-tauri/src/log.rs`) and from publishing (`php/src/AppLog.php`): starts, opens, saves, publishes, and every error a
+person saw. The home folder is written as `~`, and logins in addresses and anything that looks like a key are left out;
+names of sites and files are in it. Over 1 MB it moves to `lou-desktop.log.1`. Lou's own errors for a site are in that
+site's working copy, `sites/<id>/var/logs/`; the log names the id.
+
 ## Known issues
 
 - **Windows 10: the menu bar can turn light in dark mode** after the window is resized. It starts dark, and stays

@@ -5,13 +5,13 @@
 //! 127.0.0.1 with a per-launch key, and closing the window packs the working copy back into the file.
 //! All CMS logic stays in PHP (php/ and Lou core in lou/).
 
+mod log;
 mod mcp;
 mod php;
 mod secrets;
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -198,16 +198,13 @@ fn work_dir(app: &AppHandle, file: &Path) -> PathBuf {
     data_dir(app).join("sites").join(id)
 }
 
-/// One line per event in <app data>/measurements.jsonl: start times, save and export speed (phase 1 spike).
-fn measure(app: &AppHandle, what: &str, data: Value) {
-    let dir = data_dir(app);
-    let _ = std::fs::create_dir_all(&dir);
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("measurements.jsonl")) {
-        let _ = writeln!(f, "{}", json!({ "event": what, "os": std::env::consts::OS, "arch": std::env::consts::ARCH, "data": data }));
-    }
+/// The last folder of a site's working copy, to find its own logs by (sites/<id>/var/logs/).
+fn copy_name(work: &Path) -> String {
+    format!("sites/{}", work.file_name().unwrap_or_default().to_string_lossy())
 }
 
 fn error(app: &AppHandle, title: &str, message: &str) {
+    log::line("error", &format!("{title}: {message}"));
     app.dialog().message(message).title(title).kind(MessageDialogKind::Error).show(|_| {});
 }
 
@@ -310,7 +307,9 @@ fn open_window(app: &AppHandle, file: &Path) -> Result<(), String> {
     let mut opened = php.run(&[OsStr::new("open"), file.as_os_str(), work.as_os_str()])?;
     // code a normal Lou site doesn't have: nothing of it has run yet (php/src/SiteCode.php)
     while let Some(token) = opened["ask"]["token"].as_str().map(String::from) {
-        if !allow_code(app, &file, &opened["ask"]["files"]) {
+        let yes = allow_code(app, &file, &opened["ask"]["files"]);
+        log::line("open", &format!("{} has code of its own ({}): {}", file.display(), file_list(&opened["ask"]["files"]), if yes { "opened anyway" } else { "not opened" }));
+        if !yes {
             return Ok(());
         }
         opened = php.run(&[OsStr::new("open"), file.as_os_str(), work.as_os_str(), OsStr::new(&token)])?;
@@ -318,6 +317,7 @@ fn open_window(app: &AppHandle, file: &Path) -> Result<(), String> {
     if file.is_dir() {
         kept_aside(app, &opened, "Some files were changed both in the site's folder and here, so the folder's version is used.");
     } else if let Some(dir) = opened["recovered"].as_str() {
+        log::line("open", &format!("changed elsewhere, unsaved changes kept in {dir}"));
         app.dialog()
             .message(format!(
                 "This site file was changed somewhere else since you last worked on it here, so it was opened as it is now.\n\nThe changes you had not saved yet are kept in:\n{dir}"
@@ -416,6 +416,7 @@ fn open_window(app: &AppHandle, file: &Path) -> Result<(), String> {
             return Err(format!("Cannot open a window: {e}"));
         }
     };
+    let copy = copy_name(&work);
     sites.open.lock().unwrap().insert(label.clone(), Site {
         file: file.clone(),
         work,
@@ -443,7 +444,13 @@ fn open_window(app: &AppHandle, file: &Path) -> Result<(), String> {
     remember(app, &file, &name);
     let _ = app.emit("recent-changed", ());
     on_close(&window);
-    measure(app, "open", json!({ "total_ms": t.elapsed().as_millis(), "server_ms": server_ms, "first_build": opened["built"], "port": port }));
+    log::line("open", &format!(
+        "{} with Lou {} in {} ms (server {server_ms} ms{}), {copy}",
+        file.display(),
+        opened["lou"].as_str().unwrap_or("?"),
+        t.elapsed().as_millis(),
+        if opened["built"].as_bool() == Some(true) { ", rebuilt" } else { "" }
+    ));
     // the start window has done its job once a site is open
     if let Some(start) = app.get_webview_window(START) {
         let _ = start.close();
@@ -475,6 +482,7 @@ fn file_list(files: &Value) -> String {
 /// Site folders: files changed in the folder and in the app at the same time. One version is used, the other kept.
 fn kept_aside(app: &AppHandle, result: &Value, what: &str) {
     if let Some(dir) = result["recovered"].as_str() {
+        log::line("files", &format!("{what} The other version is in {dir}"));
         app.dialog()
             .message(format!("{what}\n\nThe other version of those files is kept in:\n{dir}"))
             .title("Files changed in two places")
@@ -544,10 +552,12 @@ fn save_site(app: &AppHandle, label: &str) -> Result<Value, String> {
         let s = open.get(label).ok_or("This window has no site.")?;
         (s.file.clone(), s.work.clone())
     };
+    let t = Instant::now();
     let php = php(app)?;
     let saved = php.run(&[OsStr::new("save"), work.as_os_str(), file.as_os_str()])?;
     kept_aside(app, &saved, "Some files were changed both in the site's folder and here, so your version from Lou Desktop was saved.");
     if saved["held"].as_array().is_some_and(|h| !h.is_empty()) {
+        log::line("save", &format!("files with code left out: {}", file_list(&saved["held"])));
         app.dialog()
             .message(format!(
                 "Your changes were saved. These files in the site's folder now contain code that a normal Lou site doesn't need, so Lou Desktop didn't take them over:\n\n{}\n\nTo use them, close the site and open it again.",
@@ -570,7 +580,7 @@ fn save_site(app: &AppHandle, label: &str) -> Result<Value, String> {
             s.name = name;
         }
     }
-    measure(app, "save", saved.clone());
+    log::line("save", &format!("{} in {} ms, {}", file.display(), t.elapsed().as_millis(), copy_name(&work)));
     Ok(saved)
 }
 
@@ -591,14 +601,23 @@ fn on_close(window: &WebviewWindow) {
     });
 }
 
+/// A server that ended before anyone stopped it: the window then shows errors nobody can explain.
+fn note_stopped(s: &mut Site) {
+    if let Ok(Some(status)) = s.server.try_wait() {
+        log::line("error", &format!("the local server had stopped by itself ({status}), {}", copy_name(&s.work)));
+    }
+}
+
 /// Stops the site's server and closes its window, without saving.
 fn close_site(app: &AppHandle, label: &str, w: &WebviewWindow) {
     // taken out first, so the lock isn't held while the server stops
     let site = app.state::<Sites>().open.lock().unwrap().remove(label);
     if let Some(mut s) = site {
+        note_stopped(&mut s);
         let _ = s.server.kill();
         let _ = s.server.wait();
         forget_token(app, &s.secrets_token);
+        log::line("close", &s.file.to_string_lossy());
     }
     write_open_sites(app);
     release_menu(w);
@@ -891,7 +910,7 @@ fn export_site(app: AppHandle, label: String) {
         let result = php(&app).and_then(|p| p.run(&[OsStr::new("export"), work.as_os_str(), path.as_os_str()]));
         match result {
             Ok(r) => {
-                measure(&app, "export", r.clone());
+                log::line("export", &format!("{} in {} files, {} + {} ms", path.display(), r["files"], r["build_ms"], r["zip_ms"]));
                 let bytes = r["bytes"].as_f64().unwrap_or(0.0);
                 let size = if bytes < 1_048_576.0 { format!("{:.0} KB", bytes / 1024.0) } else { format!("{:.1} MB", bytes / 1_048_576.0) };
                 app.dialog()
@@ -973,6 +992,7 @@ async fn core_command(app: AppHandle, cmd: &'static str) -> Result<Value, String
     tauri::async_runtime::spawn_blocking(move || php(&app)?.run(&[OsStr::new(cmd)]))
         .await
         .map_err(|e| e.to_string())?
+        .inspect_err(|e| log::line("error", &format!("{cmd}: {e}")))
 }
 
 /// The Lou in use: its version and whether it came with the app ("bundled") or was downloaded ("updated").
@@ -994,7 +1014,9 @@ async fn core_update(app: AppHandle) -> Result<Value, String> {
     if !app.state::<Sites>().open.lock().unwrap().is_empty() {
         return Err("Close your open sites first, then update.".into());
     }
-    core_command(app, "core-update").await
+    let updated = core_command(app, "core-update").await?;
+    log::line("update", &format!("Lou updated: {}", updated["version"].as_str().unwrap_or("?")));
+    Ok(updated)
 }
 
 // ---------------------------------------------------------------- app updates (the shell, PHP and the bundled Lou)
@@ -1031,7 +1053,10 @@ async fn app_check(app: AppHandle) -> Result<Value, String> {
         Ok(u) => u,
         // GitHub answered, but with no latest.json (404): no release is published yet, so there is nothing newer
         Err(tauri_plugin_updater::Error::ReleaseNotFound) => None,
-        Err(e) => return Err(e.to_string()),
+        Err(e) => {
+            log::line("error", &format!("checking for a new Lou Desktop: {e}"));
+            return Err(e.to_string());
+        }
     };
     Ok(match update {
         Some(u) => json!({"newer": true, "current": current, "latest": u.version, "notes": u.body.unwrap_or_default(), "channel": channel}),
@@ -1063,7 +1088,11 @@ async fn app_update(app: AppHandle) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?
         .ok_or("Lou Desktop is up to date.")?;
-    update.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
+    log::line("update", &format!("installing Lou Desktop {}", update.version));
+    update.download_and_install(|_, _| {}, || {}).await.map_err(|e| {
+        log::line("error", &format!("installing the update: {e}"));
+        e.to_string()
+    })?;
     app.restart();
 }
 
@@ -1124,6 +1153,7 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &[
                 &MenuItem::with_id(app, "about", "About Lou Desktop", true, None::<&str>)?,
                 &MenuItem::with_id(app, "assistants", "Connect an AI assistant…", true, None::<&str>)?,
+                &MenuItem::with_id(app, "log", "Show log file", true, None::<&str>)?,
                 &PredefinedMenuItem::separator(app)?,
                 &PredefinedMenuItem::hide(app, None)?,
                 &PredefinedMenuItem::quit(app, None)?,
@@ -1139,6 +1169,7 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             true,
             &[
                 &MenuItem::with_id(app, "assistants", "Connect an AI assistant…", true, None::<&str>)?,
+                &MenuItem::with_id(app, "log", "Show log file", true, None::<&str>)?,
                 &PredefinedMenuItem::separator(app)?,
                 &MenuItem::with_id(app, "about", "About Lou Desktop", true, None::<&str>)?,
             ],
@@ -1209,6 +1240,13 @@ fn on_menu_from(app: &AppHandle, id: &str, from: Option<&str>) {
         }
         "quit" => app.exit(0),
         "assistants" => show_assistants(app),
+        "log" => {
+            use tauri_plugin_opener::OpenerExt;
+            let shown = log::file().ok_or("There is no log.".to_string()).and_then(|f| app.opener().reveal_item_in_dir(f).map_err(|e| e.to_string()));
+            if let Err(e) = shown {
+                error(app, "The log file could not be shown", &e);
+            }
+        }
         "about" => {
             let app = app.clone();
             std::thread::spawn(move || {
@@ -1300,6 +1338,9 @@ pub fn main() {
 }
 
 fn run(context: tauri::Context<tauri::Wry>) {
+    if let Some(data) = mcp::data_dir(&context.config().identifier) {
+        log::init(data);
+    }
     let app = tauri::Builder::default()
         // a second launch (double-clicking another .lou file) hands its files to this one and quits
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
@@ -1324,6 +1365,8 @@ fn run(context: tauri::Context<tauri::Wry>) {
         ])
         .setup(|app| {
             let handle = app.handle().clone();
+            // here, not earlier: a second launch hands its files over and quits before this
+            log::start(&handle.package_info().version.to_string(), update_channel());
             app.set_menu(menu(&handle)?)?;
             app.on_menu_event(|app, e| on_menu(app, e.id().as_ref()));
             // no site is open yet: an open-sites.json left by a crash would send assistants to dead servers
@@ -1389,9 +1432,11 @@ fn run(context: tauri::Context<tauri::Wry>) {
         RunEvent::Exit => {
             // windows save themselves on close; this only stops PHP servers left over (e.g. after Quit)
             for (_, mut s) in app.state::<Sites>().open.lock().unwrap().drain() {
+                note_stopped(&mut s);
                 let _ = s.server.kill();
             }
             write_open_sites(app);
+            log::line("quit", "Lou Desktop closed");
         }
         _ => {}
     });

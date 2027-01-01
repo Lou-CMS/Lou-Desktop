@@ -27,6 +27,7 @@ declare(strict_types=1);
  */
 
 use Lou\Http\CurlHttpClient;
+use LouDesktop\AppLog;
 use LouDesktop\CoreUpdates;
 use LouDesktop\Deploy\Deployer;
 use LouDesktop\Secrets;
@@ -142,6 +143,7 @@ try {
             SiteFile::create($starters[$starter]['dir'] ?? throw new \LouDesktop\DesktopException("There is no starter site called $starter."), $arg(1));
             out(['ok' => true, 'file' => $arg(1)]);
         case 'deploy':
+            AppLog::fatalErrors('publish');
             $copy = new WorkingCopy($arg(1));
             $deployer = new Deployer($copy, Secrets::forSite($copy->dir));
             $ids = array_slice($args, 2);

@@ -26,6 +26,7 @@ use LouDesktop\Deploy\Transport;
 use LouDesktop\Deploy\UnknownServer;
 use LouDesktop\Deploy\ZipTransport;
 use LouDesktop\Export;
+use LouDesktop\AppLog;
 use LouDesktop\Files;
 use LouDesktop\ReleaseFiles;
 use LouDesktop\Gate;
@@ -228,6 +229,17 @@ try {
     check(($cli('save-as', $fw, "$tmp/back.lou")['ok'] ?? false) && ($cli('copy', $fw, "$tmp/back-work", "$tmp/back.lou")['ok'] ?? false), 'save as: a folder becomes a .lou file');
     $r = $cli('open', "$tmp/back.lou", "$tmp/back-work");
     check(($r['resumed'] ?? false) && !is_file("$tmp/back-work/var/desktop-folder.json") && count((array) glob("$tmp/back-work-old-*/var/old.txt")) === 1, 'save as: goes on in its own working copy, an older one is kept');
+
+    // ---------------------------------------------------------------- the app's log (the same cases as src-tauri/src/log.rs)
+    foreach ([
+        ["Cannot open /home/anna/My site.lou\n  really\n", '/home/anna', 'Cannot open ~/My site.lou | really'],
+        ['C:\Users\Anna\a.lou and C:/Users/Anna/b.lou', 'C:\Users\Anna', '~\a.lou and ~/b.lou'],
+        ['token ghp_0123456789abcdefghijABCDEFGHIJ012345 refused', '', 'token [hidden] refused'],
+        ['sites/0123456789abcdef stays', '', 'sites/0123456789abcdef stays'],
+        ['ftp://me:p@ss@example.com/x failed, see https://example.com/a@b', '', 'ftp://[hidden]@example.com/x failed, see https://example.com/a@b'],
+    ] as [$text, $home, $want]) {
+        check(AppLog::clean($text, $home) === $want, 'log: ' . AppLog::clean($text, $home));
+    }
 
     // ---------------------------------------------------------------- code in a site from someone else
     foreach (\Lou\Setup\Starters::all(LOU_DESKTOP_CORE) as $starterId => $starter) {

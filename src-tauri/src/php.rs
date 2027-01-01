@@ -88,6 +88,11 @@ impl Php {
             .stderr(Stdio::piped())
             .output()
             .map_err(|e| format!("Cannot start PHP: {e}"))?;
+        // PHP's own warnings, which nobody would see otherwise
+        let warnings = String::from_utf8_lossy(&out.stderr);
+        if !warnings.trim().is_empty() {
+            crate::log::line("php", &format!("{}: {warnings}", args.first().map(|a| a.to_string_lossy()).unwrap_or_default()));
+        }
         let text = String::from_utf8_lossy(&out.stdout);
         let line = text.lines().last().unwrap_or("");
         match serde_json::from_str::<Value>(line) {
@@ -96,7 +101,7 @@ impl Php {
             Err(_) => Err(format!(
                 "PHP gave no answer. {}{}",
                 text.trim(),
-                String::from_utf8_lossy(&out.stderr).trim()
+                warnings.trim()
             )),
         }
     }
