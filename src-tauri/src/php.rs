@@ -116,6 +116,8 @@ impl Php {
         std::fs::create_dir_all(&docroot).map_err(|e| e.to_string())?;
         // the server logs every request; it goes to a file, which also explains a failed start
         let log_path = work.join("var").join("desktop-server.log");
+        // (the one of the last opening stays as .1: after a crash, that is the one to read)
+        let _ = std::fs::rename(&log_path, log_path.with_extension("log.1"));
         let log = std::fs::File::create(&log_path).map_err(|e| e.to_string())?;
         let mut c = self.command();
         c.arg("-S")

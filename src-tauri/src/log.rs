@@ -4,11 +4,13 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const FILE: &str = "lou-desktop.log";
 const MAX_BYTES: u64 = 1024 * 1024;
+/// lou-desktop.log.1 (the newest) to .3; with the log itself about 4 MB at most
+const OLD_FILES: u32 = 3;
 const MAX_LINE: usize = 2000;
 
 static DATA: OnceLock<PathBuf> = OnceLock::new();
@@ -23,12 +25,8 @@ pub fn init(data: PathBuf) {
     }));
 }
 
-/// The first line of a run. A log over 1 MB becomes lou-desktop.log.1 (only here, so nobody is writing to it).
+/// The first line of a run.
 pub fn start(version: &str, channel: &str) {
-    let Some(file) = file() else { return };
-    if std::fs::metadata(&file).is_ok_and(|m| m.len() > MAX_BYTES) {
-        let _ = std::fs::rename(&file, file.with_extension("log.1"));
-    }
     line("start", &format!("Lou Desktop {version} ({channel}), {} {}", std::env::consts::OS, std::env::consts::ARCH));
 }
 
@@ -38,8 +36,28 @@ pub fn file() -> Option<PathBuf> {
 
 pub fn line(kind: &str, text: &str) {
     if let Some(f) = file() {
+        static ONE: Mutex<()> = Mutex::new(());
+        let _one = ONE.lock();
+        rotate(&f, MAX_BYTES);
         append(&f, kind, text);
     }
+}
+
+/// A log that has reached `max` bytes becomes .1, .1 becomes .2 and so on, and the oldest goes. When Windows refuses
+/// (a background publish has the file open just now), the next line tries again; then nothing is moved or lost.
+fn rotate(file: &Path, max: u64) {
+    if !std::fs::metadata(file).is_ok_and(|m| m.len() >= max) {
+        return;
+    }
+    let old = |n: u32| file.with_extension(format!("log.{n}"));
+    let aside = file.with_extension("log.0");
+    if std::fs::rename(file, &aside).is_err() {
+        return;
+    }
+    for n in (1..OLD_FILES).rev() {
+        let _ = std::fs::rename(old(n), old(n + 1));
+    }
+    let _ = std::fs::rename(&aside, old(1));
 }
 
 fn append(file: &Path, kind: &str, text: &str) {
@@ -137,6 +155,23 @@ mod tests {
         assert_eq!(clean("sites/0123456789abcdef stays", None), "sites/0123456789abcdef stays");
         assert_eq!(clean("ftp://me:p@ss@example.com/x failed, see https://example.com/a@b", None), "ftp://[hidden]@example.com/x failed, see https://example.com/a@b");
         assert_eq!(clean(&"é".repeat(3000), None).chars().count(), MAX_LINE + 1);
+    }
+
+    #[test]
+    fn a_full_log_moves_on_and_three_old_ones_stay() {
+        let dir = std::env::temp_dir().join(format!("lou-desktop-rotate-{}", std::process::id()));
+        let f = dir.join(FILE);
+        for n in 1..=6 {
+            rotate(&f, 10);
+            append(&f, "n", &n.to_string());
+        }
+        let last = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap().trim_end().chars().last().unwrap();
+        let found: String = ["lou-desktop.log", "lou-desktop.log.1", "lou-desktop.log.2", "lou-desktop.log.3"].map(last).iter().collect();
+        let files = std::fs::read_dir(&dir).unwrap().count();
+        rotate(&f, 10_000);
+        let stays = f.is_file();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((found.as_str(), files, stays), ("6543", 4, true));
     }
 
     #[test]

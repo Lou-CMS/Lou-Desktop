@@ -10,7 +10,8 @@ changes collect under `## Unreleased`.
 
 - A log file for finding out what went wrong: Help → Show log file (on a Mac, in the Lou Desktop menu). It notes
   errors, and when the app started, opened, saved and published, with the versions in use. Passwords, keys and page
-  contents never go into it, and it is never sent anywhere. Attach it when you report a problem.
+  contents never go into it, and it is never sent anywhere. It takes
+  about 4 MB at most (a new file at 1 MB, three old ones kept). Attach it when you report a problem.
 
 ### Changed
 
