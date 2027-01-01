@@ -248,9 +248,10 @@ fn is_site_file(p: &Path) -> bool {
     n.ends_with(".lou") || n.ends_with(".lou.zip")
 }
 
-/// A site as a plain folder (php/src/SiteFolder.php): it has a site/ with Lou's config.php in it.
+/// A site as a plain folder (php/src/SiteFolder.php): it has a site/ with Lou's config.php in it (or the
+/// config.json of newer Lou versions, which PHP answers with "update Lou Desktop").
 fn is_site_folder(p: &Path) -> bool {
-    p.join("site").join("config.php").is_file()
+    ["config.php", "config.json"].iter().any(|f| p.join("site").join(f).is_file())
 }
 
 /// The site folder for a folder the person chose: itself, or the one above when they chose its site/ folder.

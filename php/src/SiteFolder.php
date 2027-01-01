@@ -67,6 +67,9 @@ final class SiteFolder
     private function check(): void
     {
         if (!is_file("$this->folder/site/config.php")) {
+            if (is_file("$this->folder/site/config.json")) {
+                throw new DesktopException(SiteFile::NEWER);
+            }
             throw new DesktopException("There is no Lou site in $this->folder (no site/config.php). Was the folder moved or renamed?");
         }
         foreach (SiteFile::PARTS as $p) {

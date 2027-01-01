@@ -230,6 +230,20 @@ try {
     $r = $cli('open', "$tmp/back.lou", "$tmp/back-work");
     check(($r['resumed'] ?? false) && !is_file("$tmp/back-work/var/desktop-folder.json") && count((array) glob("$tmp/back-work-old-*/var/old.txt")) === 1, 'save as: goes on in its own working copy, an older one is kept');
 
+    // ---------------------------------------------------------------- a site of a newer Lou (settings in site/config.json)
+    foreach (['', 'my-site/'] as $top) {
+        $z = new ZipArchive();
+        $z->open("$tmp/newer.lou", ZipArchive::CREATE | ZipArchive::OVERWRITE);
+        $z->addFromString("{$top}site/config.json", '{"format": 2}');
+        $z->close();
+        $r = $cli('open', "$tmp/newer.lou", "$tmp/newer-work");
+        check(($r['error'] ?? '') === SiteFile::NEWER && !is_dir("$tmp/newer-work/site"), 'newer: a .lou file says to update Lou Desktop ' . json_encode($r));
+    }
+    Files::ensureDir("$tmp/newer-folder/site");
+    file_put_contents("$tmp/newer-folder/site/config.json", '{"format": 2}');
+    $r = $cli('open', "$tmp/newer-folder", "$tmp/newer-work2");
+    check(($r['error'] ?? '') === SiteFile::NEWER, 'newer: a folder says it too ' . json_encode($r));
+
     // ---------------------------------------------------------------- the app's log (the same cases as src-tauri/src/log.rs)
     foreach ([
         ["Cannot open /home/anna/My site.lou\n  really\n", '/home/anna', 'Cannot open ~/My site.lou | really'],

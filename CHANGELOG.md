@@ -16,6 +16,7 @@ changes collect under `## Unreleased`.
 
 - Comes with [Lou 0.18.0](https://github.com/Lou-CMS/Lou/releases/tag/v0.18.0): a mistyped key in a page file or in
   `site/config.php` is reported when the site is built.
+- A site saved by a newer Lou, with its settings in `site/config.json`, says that Lou Desktop needs an update to open it.
 
 ## 0.1.16
 

@@ -13,6 +13,9 @@ namespace LouDesktop;
  */
 final class SiteFile
 {
+    /** Newer Lou versions keep a site's settings in site/config.json instead of site/config.php. */
+    public const NEWER = 'This site was saved by a newer Lou. Update Lou Desktop to open it.';
+
     /** The folders a .lou file holds. */
     public const PARTS = ['site', '.lou'];
 
@@ -218,6 +221,9 @@ final class SiteFile
         }
         if ($top !== null && $top !== '' && $zip->locateName("$top/site/config.php") !== false) {
             return "$top/";
+        }
+        if ($zip->locateName('site/config.json') !== false || ($top !== null && $top !== '' && $zip->locateName("$top/site/config.json") !== false)) {
+            throw new DesktopException(self::NEWER);
         }
         throw new DesktopException('This file is not a Lou site: it has no site/config.php.');
     }
