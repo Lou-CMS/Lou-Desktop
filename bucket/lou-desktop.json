@@ -1,13 +1,13 @@
 {
-    "version": "0.1.16",
+    "version": "0.1.18",
     "description": "Edit a Lou website on your computer and publish it as static files.",
     "homepage": "https://lou.fodi.be",
     "license": "MIT",
     "notes": "Lou Desktop needs Microsoft Edge WebView2, which Windows 10 and 11 normally have. Update it with: scoop update lou-desktop",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/Lou-CMS/Lou-Desktop/releases/download/v0.1.16/Lou-Desktop_0.1.16_windows-x64-portable.zip",
-            "hash": "6bb6b4c0e0d40e5c6ccf95ee121f626d03b417defa97913b4a89abbd327159b7"
+            "url": "https://github.com/Lou-CMS/Lou-Desktop/releases/download/v0.1.18/Lou-Desktop_0.1.18_windows-x64-portable.zip",
+            "hash": "e2f2d2f17485f4db3803c0ee92a5875b3e80d9e1dbae6d0925aec41342441a59"
         }
     },
     "shortcuts": [
