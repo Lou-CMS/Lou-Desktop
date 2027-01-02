@@ -4,7 +4,9 @@ Each release of Lou Desktop has a section here. The release job publishes a vers
 `## <version>` section for the version in `src-tauri/tauri.conf.json` and that version has no tag yet. Until then
 changes collect under `## Unreleased`.
 
-## Unreleased
+## 0.1.18
+
+Still **pre-alpha, work in progress**: keep a copy of your `.lou` files.
 
 ### New
 
