@@ -4,6 +4,26 @@ Each release of Lou Desktop has a section here. The release job publishes a vers
 `## <version>` section for the version in `src-tauri/tauri.conf.json` and that version has no tag yet. Until then
 changes collect under `## Unreleased`.
 
+## 0.1.18
+
+Still **pre-alpha, work in progress**: keep a copy of your `.lou` files.
+
+### New
+
+- A log file for finding out what went wrong: Help → Show log file (on a Mac, in the Lou Desktop menu). It notes
+  errors, and when the app started, opened, saved and published, with the versions in use. Passwords, keys and page
+  contents never go into it, and it is never sent anywhere. It takes
+  about 4 MB at most (a new file at 1 MB, three old ones kept). Attach it when you report a problem.
+
+### Changed
+
+- Comes with [Lou 0.19.0](https://github.com/Lou-CMS/Lou/releases/tag/v0.19.0). A site's settings are data now:
+  opening an older `.lou` file moves them from `site/config.php` to `site/config.json`, and the file has it from the
+  next save. The pages stay the same. After that, Lou Desktop 0.1.16 and earlier can't open the file any more, and a
+  server needs Lou 0.19 for it. Site folders (Git) stay as they are until you run `php lou migrate` there.
+- Mistyped keys in the settings and in page files are reported when the site is built.
+- A site in a format this version doesn't know says that Lou Desktop needs an update to open it.
+
 ## 0.1.16
 
 Still **pre-alpha, work in progress**: keep a copy of your `.lou` files.

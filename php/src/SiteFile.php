@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace LouDesktop;
 
+use Lou\SiteConfig;
+
 /**
  * A site as one file: a zip with site/ (what server Lou uses) and .lou/ (the app's state for this site: id, later
  * deploy targets and manifests). ".lou" is the main extension; ".lou.zip" holds the same and opens the same way.
@@ -13,6 +15,9 @@ namespace LouDesktop;
  */
 final class SiteFile
 {
+    /** For a site in a format this Lou doesn't know yet (SiteConfig::FORMAT). */
+    public const NEWER = 'This site was saved by a newer Lou. Update Lou Desktop to open it.';
+
     /** The folders a .lou file holds. */
     public const PARTS = ['site', '.lou'];
 
@@ -131,7 +136,7 @@ final class SiteFile
     /** Pack the working copy's site/ and .lou/ into $file: written next to it first, then swapped in. */
     public static function save(string $dir, string $file): int
     {
-        if (!is_file("$dir/site/config.php")) {
+        if (SiteConfig::nameIn("$dir/site") === null) {
             throw new DesktopException('There is no site to save in this working copy.');
         }
         $tmp = dirname($file) . '/.' . basename($file) . '.' . bin2hex(random_bytes(4)) . '.tmp';
@@ -203,7 +208,7 @@ final class SiteFile
     /** Where site/ starts inside the zip: '' or 'one-folder/'. */
     private static function prefix(\ZipArchive $zip): string
     {
-        if ($zip->locateName('site/config.php') !== false) {
+        if (self::hasSettings($zip, '')) {
             return '';
         }
         $top = null;
@@ -216,10 +221,20 @@ final class SiteFile
             }
             $top = $first;
         }
-        if ($top !== null && $top !== '' && $zip->locateName("$top/site/config.php") !== false) {
+        if ($top !== null && $top !== '' && self::hasSettings($zip, "$top/")) {
             return "$top/";
         }
-        throw new DesktopException('This file is not a Lou site: it has no site/config.php.');
+        throw new DesktopException('This file is not a Lou site: it has no site/config.json or site/config.php.');
+    }
+
+    private static function hasSettings(\ZipArchive $zip, string $prefix): bool
+    {
+        foreach (SiteConfig::NAMES as $name) {
+            if ($zip->locateName("{$prefix}site/$name") !== false) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** A relative path with no "..", no drive letter, no backslash and no control characters. */

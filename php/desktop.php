@@ -27,6 +27,7 @@ declare(strict_types=1);
  */
 
 use Lou\Http\CurlHttpClient;
+use LouDesktop\AppLog;
 use LouDesktop\CoreUpdates;
 use LouDesktop\Deploy\Deployer;
 use LouDesktop\Secrets;
@@ -90,7 +91,7 @@ try {
             $recovered = null;
             if (!$resumed) {
                 // the file changed since this copy last saw it: it wins, but unsaved changes in the copy are kept aside
-                if (is_file($arg(2) . '/site/config.php') && $copy->unsaved()) {
+                if (\Lou\SiteConfig::nameIn($arg(2) . '/site') !== null && $copy->unsaved()) {
                     $recovered = $copy->keepUnsaved();
                 }
                 SiteFile::open($arg(1), $arg(2));
@@ -142,6 +143,7 @@ try {
             SiteFile::create($starters[$starter]['dir'] ?? throw new \LouDesktop\DesktopException("There is no starter site called $starter."), $arg(1));
             out(['ok' => true, 'file' => $arg(1)]);
         case 'deploy':
+            AppLog::fatalErrors('publish');
             $copy = new WorkingCopy($arg(1));
             $deployer = new Deployer($copy, Secrets::forSite($copy->dir));
             $ids = array_slice($args, 2);

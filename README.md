@@ -57,7 +57,7 @@ Tauri window (system webview)  ──http──▶  bundled static PHP, php -S 1
   it. The newer of the downloaded and the bundled Lou is used, so an app update with a newer Lou takes over by
   itself. Sites opened afterwards get the plugins that came with that Lou and are rebuilt once.
 
-- **Sites from other people**: a site's templates and `site/config.php` are PHP, and opening a site runs them. So
+- **Sites from other people**: a site's templates (and `site/config.php`, before Lou 0.19) are PHP, and opening a site runs them. So
   Lou Desktop first reads them with the check Lou uses for what assistants write (`php/src/SiteCode.php`). Normal
   sites pass and open right away; for any other it asks whether you trust the site before anything runs, and again
   when such a file changes. A saved password belongs to the server it was typed for: when a site's file comes back
@@ -143,6 +143,13 @@ and the AppImage download it, check its signature (Tauri's updater, ed25519 key;
 `tauri.conf.json`) and restart. The portable zip and Scoop installs (a `.portable` file next to the program) and the
 `.deb` don't update themselves: Scoop, a new zip or a new package does. Lou fixes of the bundled line still come in
 between, from Lou's own signed releases.
+
+**Logs.** `lou-desktop.log` in the app's data folder (Help → Show log file) has one line per event, from the app
+(`src-tauri/src/log.rs`) and from publishing (`php/src/AppLog.php`): starts, opens, saves, publishes, and every error a
+person saw. The home folder is written as `~`, and logins in addresses and anything that looks like a key are left out;
+names of sites and files are in it. At 1 MB it moves to `lou-desktop.log.1`, and three old
+ones are kept (about 4 MB in all). Lou's own errors for a site are in that
+site's working copy, `sites/<id>/var/logs/`; the log names the id.
 
 ## Known issues
 

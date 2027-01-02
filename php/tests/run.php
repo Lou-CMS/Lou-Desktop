@@ -26,6 +26,7 @@ use LouDesktop\Deploy\Transport;
 use LouDesktop\Deploy\UnknownServer;
 use LouDesktop\Deploy\ZipTransport;
 use LouDesktop\Export;
+use LouDesktop\AppLog;
 use LouDesktop\Files;
 use LouDesktop\ReleaseFiles;
 use LouDesktop\Gate;
@@ -114,7 +115,7 @@ try {
     SiteFile::open($file, $work);
     $info = (new WorkingCopy($work))->prepare();
     $timings['open_first_ms'] = ms($t);
-    check(is_file("$work/site/config.php") && is_file("$work/public/index.html"), 'open: unpacks and builds');
+    check(is_file("$work/site/config.json") && is_file("$work/public/index.html"), 'open: unpacks and builds');
     check($info['admin'] !== '' && $info['name'] !== '' && $info['built'] === true, 'open: reports name and admin path');
     $id = SiteState::load($work)->id;
     check($info['id'] === $id, 'open: keeps the site id from .lou/site.json');
@@ -129,7 +130,7 @@ try {
     $z->addFromString('repo-main/README.md', 'not part of the site');
     $z->close();
     SiteFile::open($nested, "$tmp/work2");
-    check(is_file("$tmp/work2/site/config.php") && !is_file("$tmp/work2/README.md"), 'open: finds site/ one folder down, ignores the rest');
+    check(is_file("$tmp/work2/site/config.json") && !is_file("$tmp/work2/README.md"), 'open: finds site/ one folder down, ignores the rest');
 
     // ---------------------------------------------------------------- site folders
     $dir = "$tmp/repo";
@@ -167,7 +168,7 @@ try {
     clearstatcache();
     check(($r['ok'] ?? false) && $r['files'] === 2 && $r['changed'] === 1 && $r['recovered'] === null, 'folder: save writes only what changed');
     check(file_get_contents("$dir/$page") === $orig . "\n" && is_file("$dir/site/assets/from-app.txt") && file_get_contents("$fw/site/assets/new dir.txt") === 'folder', 'folder: both sides have both changes');
-    check(filemtime("$dir/site/config.php") === $old && !is_file("$fw/site/assets/.DS_Store"), 'folder: unchanged files are left alone, system files ignored');
+    check(filemtime("$dir/site/config.json") === $old && !is_file("$fw/site/assets/.DS_Store"), 'folder: unchanged files are left alone, system files ignored');
     check(!is_file("$fw/var/desktop-rebuild"), 'folder: rebuilt after taking in the folder\'s changes');
     Files::ensureDir("$fw/site/assets/deep/er");
     file_put_contents("$fw/site/assets/deep/er/a.txt", 'a');
@@ -210,7 +211,7 @@ try {
 
     // a folder that went away never empties the working copy, and links are never written through
     rename("$dir/site", "$dir/site-moved");
-    check(isset($cli('save', $fw, $dir)['error']) && isset($cli('open', $dir, $fw)['error']) && is_file("$fw/site/config.php"), 'folder: a missing site/ is an error, not a deletion');
+    check(isset($cli('save', $fw, $dir)['error']) && isset($cli('open', $dir, $fw)['error']) && is_file("$fw/site/config.json"), 'folder: a missing site/ is an error, not a deletion');
     rename("$dir/site-moved", "$dir/site");
     if (PHP_OS_FAMILY !== 'Windows') {
         Files::ensureDir("$tmp/elsewhere");
@@ -228,6 +229,31 @@ try {
     check(($cli('save-as', $fw, "$tmp/back.lou")['ok'] ?? false) && ($cli('copy', $fw, "$tmp/back-work", "$tmp/back.lou")['ok'] ?? false), 'save as: a folder becomes a .lou file');
     $r = $cli('open', "$tmp/back.lou", "$tmp/back-work");
     check(($r['resumed'] ?? false) && !is_file("$tmp/back-work/var/desktop-folder.json") && count((array) glob("$tmp/back-work-old-*/var/old.txt")) === 1, 'save as: goes on in its own working copy, an older one is kept');
+
+    // ---------------------------------------------------------------- a site of a newer Lou (a format this one doesn't know)
+    foreach (['', 'my-site/'] as $top) {
+        $z = new ZipArchive();
+        $z->open("$tmp/newer.lou", ZipArchive::CREATE | ZipArchive::OVERWRITE);
+        $z->addFromString("{$top}site/config.json", '{"format": 99}');
+        $z->close();
+        $r = $cli('open', "$tmp/newer.lou", "$tmp/newer-work");
+        check(($r['error'] ?? '') === SiteFile::NEWER, 'newer: a .lou file says to update Lou Desktop ' . json_encode($r));
+    }
+    Files::ensureDir("$tmp/newer-folder/site");
+    file_put_contents("$tmp/newer-folder/site/config.json", '{"format": 99}');
+    $r = $cli('open', "$tmp/newer-folder", "$tmp/newer-work2");
+    check(($r['error'] ?? '') === SiteFile::NEWER, 'newer: a folder says it too ' . json_encode($r));
+
+    // ---------------------------------------------------------------- the app's log (the same cases as src-tauri/src/log.rs)
+    foreach ([
+        ["Cannot open /home/anna/My site.lou\n  really\n", '/home/anna', 'Cannot open ~/My site.lou | really'],
+        ['C:\Users\Anna\a.lou and C:/Users/Anna/b.lou', 'C:\Users\Anna', '~\a.lou and ~/b.lou'],
+        ['token ghp_0123456789abcdefghijABCDEFGHIJ012345 refused', '', 'token [hidden] refused'],
+        ['sites/0123456789abcdef stays', '', 'sites/0123456789abcdef stays'],
+        ['ftp://me:p@ss@example.com/x failed, see https://example.com/a@b', '', 'ftp://[hidden]@example.com/x failed, see https://example.com/a@b'],
+    ] as [$text, $home, $want]) {
+        check(AppLog::clean($text, $home) === $want, 'log: ' . AppLog::clean($text, $home));
+    }
 
     // ---------------------------------------------------------------- code in a site from someone else
     foreach (\Lou\Setup\Starters::all(LOU_DESKTOP_CORE) as $starterId => $starter) {
@@ -248,12 +274,16 @@ try {
     }
     check((new SiteCode("$tmp/none"))->ask(['site/config.php' => "<?php return ['name' => 'X'];"]) === null, 'code: a config.php of plain values opens without a question');
     $ran = "$tmp/code-ran";
-    $goodConfig = (string) file_get_contents("$work/site/config.php");
+    // (the settings as PHP, as sites have them from before Lou 0.19)
+    $goodConfig = "<?php\n\nreturn " . var_export(array_diff_key(json_decode((string) file_get_contents("$work/site/config.json"), true), ['format' => 1]), true) . ";\n";
     $badConfig = preg_replace('/<\?php/', '<?php touch(' . var_export($ran, true) . ');', $goodConfig, 1);
     $made = static function (string $file, array $extra) use ($work): void {
         copy("$work/../site.lou", $file) || throw new RuntimeException('no site.lou');
         $z = new ZipArchive();
         $z->open($file);
+        if (isset($extra['site/config.php'])) {
+            $z->deleteName('site/config.json');
+        }
         foreach ($extra as $name => $contents) {
             $z->addFromString($name, $contents);
         }
@@ -279,7 +309,10 @@ try {
     check($cli('import', "$tmp/foreign.lou", "$tmp/imported-foreign.lou")['ok'] && !is_file($ran) && isset($cli('open', "$tmp/imported-foreign.lou", "$tmp/foreign3")['ask']), 'code: importing runs nothing and opening asks');
     // site folders: before opening, and when files arrive while the site is open
     Files::ensureDir("$tmp/code-dir");
-    check($cli('save-as', $work, "$tmp/code-dir")['ok'] && isset($cli('open', "$tmp/code-dir", "$tmp/code-copy")['id']), 'code: a normal site folder opens');
+    check($cli('save-as', $work, "$tmp/code-dir")['ok'], 'code: a folder to try with');
+    unlink("$tmp/code-dir/site/config.json");
+    file_put_contents("$tmp/code-dir/site/config.php", $goodConfig);
+    check(isset($cli('open', "$tmp/code-dir", "$tmp/code-copy")['id']) && is_file("$tmp/code-copy/site/config.php") && !is_file("$tmp/code-copy/site/config.json"), 'code: a normal site folder opens, and stays in its format');
     file_put_contents("$tmp/code-dir/site/config.php", $badConfig);
     $r = $cli('save', "$tmp/code-copy", "$tmp/code-dir");
     check(($r['held'] ?? null) === ['config.php'] && !is_file($ran) && file_get_contents("$tmp/code-copy/site/config.php") === $goodConfig && file_get_contents("$tmp/code-dir/site/config.php") === $badConfig, 'code: new code in the folder waits until the next opening ' . json_encode($r));
@@ -288,8 +321,27 @@ try {
     // site/config.php can't send the build into a folder of the person's
     Files::ensureDir("$tmp/precious");
     file_put_contents("$tmp/precious/photo.txt", 'mine');
-    $made("$tmp/outdir.lou", ['site/config.php' => preg_replace('/return\s*\[/', "return ['output_dir' => '$tmp/precious', 'output_swap' => 'contents',", $goodConfig, 1)]);
+    $made("$tmp/outdir.lou", ['site/config.php' => preg_replace('/return\s*array \(/', "return array('output_dir' => '$tmp/precious', 'output_swap' => 'contents',", $goodConfig, 1)]);
     check(isset($cli('open', "$tmp/outdir.lou", "$tmp/outdir")['id']) && Files::listFiles("$tmp/precious") === ['photo.txt'] && is_file("$tmp/outdir/public/index.html"), 'code: the build stays in the working copy');
+
+    // ---------------------------------------------------------------- a site from before site/config.json
+    $made("$tmp/old.lou", ['site/config.php' => $goodConfig]);
+    copy("$tmp/old.lou", "$tmp/old-again.lou");
+    $r = $cli('open', "$tmp/old.lou", "$tmp/old-work");
+    $settings = json_decode((string) file_get_contents("$tmp/old-work/site/config.json"), true);
+    check(isset($r['id']) && $r['name'] === $info['name'] && !is_file("$tmp/old-work/site/config.php") && $settings['format'] === 2, 'format: an older .lou file is moved to config.json ' . json_encode($r));
+    $z = new ZipArchive();
+    check($cli('save', "$tmp/old-work", "$tmp/old.lou")['ok'] && $z->open("$tmp/old.lou") === true && $z->locateName('site/config.json') !== false && $z->locateName('site/config.php') === false, 'format: and saved that way');
+    $z->close();
+    touch("$tmp/old-again.lou", time() + 5);
+    rename("$tmp/old-again.lou", "$tmp/old.lou");   // an older Lou Desktop saved it in the meantime
+    file_put_contents("$tmp/old-work/site/config.json", str_replace($info['name'], 'Left over', (string) file_get_contents("$tmp/old-work/site/config.json")));
+    $r = $cli('open', "$tmp/old.lou", "$tmp/old-work");
+    check(($r['name'] ?? '') === $info['name'] && is_file("$tmp/old-work/site/config.json") && !is_file("$tmp/old-work/site/config.php"), 'format: the file wins over the copy\'s own config.json ' . json_encode($r));
+    $made("$tmp/object.lou", ['site/config.php' => str_replace('return array (', "return array ('x-made' => new ArrayObject(),", $goodConfig)]);
+    $r = $cli('open', "$tmp/object.lou", "$tmp/object-work");
+    $r = $cli('open', "$tmp/object.lou", "$tmp/object-work", $r['ask']['token'] ?? '');
+    check(isset($r['id']) && is_file("$tmp/object-work/site/config.php") && !is_file("$tmp/object-work/site/config.json"), 'format: settings that can\'t be data stay as they are, and the site opens ' . json_encode($r));
 
     $evil = "$tmp/evil.lou";
     $z = new ZipArchive();
@@ -1189,7 +1241,7 @@ try {
         $names[] = (string) $z->getNameIndex($i);
     }
     $z->close();
-    check(in_array('site/config.php', $names, true) && in_array('.lou/site.json', $names, true), 'import: site/ and a new .lou/');
+    check((in_array('site/config.json', $names, true) || in_array('site/config.php', $names, true)) && in_array('.lou/site.json', $names, true), 'import: site/ and a new .lou/');
     check(!in_array('.env.php', $names, true) && !in_array('lou.sqlite', $names, true), 'import: no secrets or database from the backup');
     check(!($cli('import', $backup, "$tmp/Imported.lou")['ok'] ?? true), 'import: never overwrites');
     $locked = "$tmp/locked.zip";
@@ -1400,9 +1452,9 @@ try {
     SiteFile::open("$tmp/Plugins.lou", $pw);
     $t = (glob("$pw/site/templates/layout.php") ?: glob("$pw/site/templates/*.php"))[0];
     file_put_contents($t, "<?php if (false) { \$v->lightbox->gallery(); } ?>\n" . file_get_contents($t));
-    $cfg = (require "$pw/site/config.php");
-    $cfg['forms']['upload'] = ['fields' => ['doc' => 'file|max:1'], 'actions' => [['store']]];
-    file_put_contents("$pw/site/config.php", "<?php\nreturn " . var_export($cfg, true) . ";\n");
+    $cfg = json_decode((string) file_get_contents("$pw/site/config.json"), true);
+    $cfg['forms']['upload'] = ['fields' => ['doc' => 'file|max:1'], 'actions' => [['type' => 'store']]];
+    file_put_contents("$pw/site/config.json", json_encode($cfg));
     SiteFile::save($pw, "$tmp/Plugins.lou");
     Files::removeDir($pw);
     $o = $cli('open', "$tmp/Plugins.lou", $pw);
@@ -1702,7 +1754,7 @@ try {
         getenv() + ['LOU_DESKTOP_DATA' => $dataDir, 'LOU_DESKTOP_CORE' => LOU_DESKTOP_CORE]);
     fwrite($pipes[0], json_encode(['jsonrpc' => '2.0', 'id' => 1, 'method' => 'initialize', 'params' => ['protocolVersion' => '2025-06-18', 'clientInfo' => ['name' => 'test']]]) . "\n"
         . json_encode(['jsonrpc' => '2.0', 'method' => 'notifications/initialized']) . "\n"
-        . json_encode(['jsonrpc' => '2.0', 'id' => 2, 'method' => 'tools/call', 'params' => ['name' => 'read_site_file', 'arguments' => ['path' => 'config.php']]]) . "\n");
+        . json_encode(['jsonrpc' => '2.0', 'id' => 2, 'method' => 'tools/call', 'params' => ['name' => 'read_site_file', 'arguments' => ['path' => 'config.json']]]) . "\n");
     fclose($pipes[0]);
     $lines = array_values(array_filter(explode("\n", (string) stream_get_contents($pipes[1]))));
     fclose($pipes[1]);

@@ -88,6 +88,11 @@ impl Php {
             .stderr(Stdio::piped())
             .output()
             .map_err(|e| format!("Cannot start PHP: {e}"))?;
+        // PHP's own warnings, which nobody would see otherwise
+        let warnings = String::from_utf8_lossy(&out.stderr);
+        if !warnings.trim().is_empty() {
+            crate::log::line("php", &format!("{}: {warnings}", args.first().map(|a| a.to_string_lossy()).unwrap_or_default()));
+        }
         let text = String::from_utf8_lossy(&out.stdout);
         let line = text.lines().last().unwrap_or("");
         match serde_json::from_str::<Value>(line) {
@@ -96,7 +101,7 @@ impl Php {
             Err(_) => Err(format!(
                 "PHP gave no answer. {}{}",
                 text.trim(),
-                String::from_utf8_lossy(&out.stderr).trim()
+                warnings.trim()
             )),
         }
     }
@@ -111,6 +116,8 @@ impl Php {
         std::fs::create_dir_all(&docroot).map_err(|e| e.to_string())?;
         // the server logs every request; it goes to a file, which also explains a failed start
         let log_path = work.join("var").join("desktop-server.log");
+        // (the one of the last opening stays as .1: after a crash, that is the one to read)
+        let _ = std::fs::rename(&log_path, log_path.with_extension("log.1"));
         let log = std::fs::File::create(&log_path).map_err(|e| e.to_string())?;
         let mut c = self.command();
         c.arg("-S")

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace LouDesktop;
 
+use Lou\SiteConfig;
+
 /**
  * A site as a plain folder instead of a .lou file, for people who keep it in Git or edit its files by hand:
  * <folder>/site/ and <folder>/.lou/, the same two parts a .lou file holds. Nothing else in the folder is looked at.
@@ -16,7 +18,7 @@ namespace LouDesktop;
  */
 final class SiteFolder
 {
-    private const BASE = 'var/desktop-folder.json';
+    public const BASE = 'var/desktop-folder.json';
 
     /** Files that belong to other programs: not copied, not removed. */
     private const IGNORED = ['.git', '.DS_Store', 'Thumbs.db', 'desktop.ini'];
@@ -40,7 +42,7 @@ final class SiteFolder
     /** Write the working copy's changes to the folder. @return array{written: int, changed: int, aside: ?string, held: list<string>} changed: files taken from the folder; held: left there, the person has to allow them first */
     public function save(): array
     {
-        if (!is_file("$this->copy/site/config.php")) {
+        if (SiteConfig::nameIn("$this->copy/site") === null) {
             throw new DesktopException('There is no site to save in this working copy.');
         }
         // also stops a folder that went away (a USB stick, a renamed folder) from looking like "every file deleted"
@@ -66,8 +68,8 @@ final class SiteFolder
 
     private function check(): void
     {
-        if (!is_file("$this->folder/site/config.php")) {
-            throw new DesktopException("There is no Lou site in $this->folder (no site/config.php). Was the folder moved or renamed?");
+        if (SiteConfig::nameIn("$this->folder/site") === null) {
+            throw new DesktopException("There is no Lou site in $this->folder (no site/config.json or site/config.php). Was the folder moved or renamed?");
         }
         foreach (SiteFile::PARTS as $p) {
             if (is_link("$this->folder/$p")) {
