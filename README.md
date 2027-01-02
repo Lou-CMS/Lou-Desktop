@@ -57,7 +57,7 @@ Tauri window (system webview)  ──http──▶  bundled static PHP, php -S 1
   it. The newer of the downloaded and the bundled Lou is used, so an app update with a newer Lou takes over by
   itself. Sites opened afterwards get the plugins that came with that Lou and are rebuilt once.
 
-- **Sites from other people**: a site's templates and `site/config.php` are PHP, and opening a site runs them. So
+- **Sites from other people**: a site's templates (and `site/config.php`, before Lou 0.19) are PHP, and opening a site runs them. So
   Lou Desktop first reads them with the check Lou uses for what assistants write (`php/src/SiteCode.php`). Normal
   sites pass and open right away; for any other it asks whether you trust the site before anything runs, and again
   when such a file changes. A saved password belongs to the server it was typed for: when a site's file comes back

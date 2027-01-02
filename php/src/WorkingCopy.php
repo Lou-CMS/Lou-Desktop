@@ -7,9 +7,12 @@ namespace LouDesktop;
 use Lou\Admin\Desktop;
 use Lou\App;
 use Lou\Build\Builder;
+use Lou\LouException;
 use Lou\Plugin\Plugins;
 use Lou\Settings;
+use Lou\Setup\Migrations;
 use Lou\Setup\Updater;
+use Lou\SiteConfig;
 use Lou\Support\Fs;
 use Lou\View;
 
@@ -39,14 +42,18 @@ final class WorkingCopy
      */
     public function prepare(): array
     {
-        if (!is_file("$this->dir/site/config.php")) {
+        if (SiteConfig::nameIn("$this->dir/site") === null) {
             throw new DesktopException('This working copy has no site.');
+        }
+        if (SiteConfig::formatIn("$this->dir/site") > SiteConfig::FORMAT) {
+            throw new DesktopException(SiteFile::NEWER);
         }
         Files::ensureDir("$this->dir/var");
         $state = SiteState::load($this->dir);
         (new SiteHistory($this->dir))->bringIn();
         $this->writeEnv();
         $this->buildHere();
+        $this->migrate();
         $plugins = [...$this->syncPlugins(), ...$this->addUsedPlugins()];
         $this->installOwnPlugins();
         $built = null;
@@ -59,8 +66,8 @@ final class WorkingCopy
     }
 
     /**
-     * The local build is always public/ in the working copy: site/config.php may name another folder for a server (or
-     * for harm), and a build replaces everything in it. var/settings.json wins over site/config.php.
+     * The local build is always public/ in the working copy: the site's settings may name another folder for a server (or
+     * for harm), and a build replaces everything in it. var/settings.json wins over them.
      */
     private function buildHere(): void
     {
@@ -68,6 +75,28 @@ final class WorkingCopy
         $app = $this->app();
         if (array_intersect_key($app->settings(), $want) != $want) {
             Settings::update($app, static fn (array $s): array => $want + $s);
+        }
+    }
+
+    /**
+     * A site from before this Lou's file format moves to it (the settings from config.php to config.json), drafts
+     * included; its file has it from the next save. It runs config.php, so only after SiteCode's question. A site
+     * folder stays as it is: it can be a Git repository whose own Lou is older, and `php lou migrate` is for that.
+     */
+    private function migrate(): void
+    {
+        if (is_file("$this->dir/" . SiteFolder::BASE)) {
+            return;
+        }
+        try {
+            $r = Migrations::run($this->app(), self::USER);
+        } catch (LouException $e) {
+            AppLog::line('format', $e->getMessage() . ' sites/' . basename($this->dir));   // it goes on working as it is
+            return;
+        }
+        if ($r !== null) {
+            AppLog::line('format', "moved from format {$r['from']} to {$r['to']}, sites/" . basename($this->dir));
+            $this->siteChanged();
         }
     }
 
@@ -228,7 +257,7 @@ final class WorkingCopy
     public function canResume(string $file): bool
     {
         $stamp = $this->stamp();
-        return is_file("$this->dir/site/config.php") && $stamp !== null && $stamp['file'] === self::fileId($file);
+        return SiteConfig::nameIn("$this->dir/site") !== null && $stamp !== null && $stamp['file'] === self::fileId($file);
     }
 
     /** Changes in site/ or .lou/ since the copy last opened or saved its file (the file doesn't have them). */
@@ -300,7 +329,7 @@ final class WorkingCopy
         Fs::write($file, "<?php\n\nreturn " . var_export($env, true) . ";\n");
     }
 
-    /** The site's name from Site details / site/config.php, for the window title. */
+    /** The site's name from Site details / the site's settings, for the window title. */
     public function name(): string
     {
         $name = trim((string) ($this->app()->config['name'] ?? ''));

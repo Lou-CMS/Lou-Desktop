@@ -15,9 +15,12 @@ changes collect under `## Unreleased`.
 
 ### Changed
 
-- Comes with [Lou 0.18.0](https://github.com/Lou-CMS/Lou/releases/tag/v0.18.0): a mistyped key in a page file or in
-  `site/config.php` is reported when the site is built.
-- A site saved by a newer Lou, with its settings in `site/config.json`, says that Lou Desktop needs an update to open it.
+- Comes with [Lou 0.19.0](https://github.com/Lou-CMS/Lou/releases/tag/v0.19.0). A site's settings are data now:
+  opening an older `.lou` file moves them from `site/config.php` to `site/config.json`, and the file has it from the
+  next save. The pages stay the same. After that, Lou Desktop 0.1.16 and earlier can't open the file any more, and a
+  server needs Lou 0.19 for it. Site folders (Git) stay as they are until you run `php lou migrate` there.
+- Mistyped keys in the settings and in page files are reported when the site is built.
+- A site in a format this version doesn't know says that Lou Desktop needs an update to open it.
 
 ## 0.1.16
 

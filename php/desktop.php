@@ -91,7 +91,7 @@ try {
             $recovered = null;
             if (!$resumed) {
                 // the file changed since this copy last saw it: it wins, but unsaved changes in the copy are kept aside
-                if (is_file($arg(2) . '/site/config.php') && $copy->unsaved()) {
+                if (\Lou\SiteConfig::nameIn($arg(2) . '/site') !== null && $copy->unsaved()) {
                     $recovered = $copy->keepUnsaved();
                 }
                 SiteFile::open($arg(1), $arg(2));
